@@ -1,0 +1,693 @@
+/* =========================================================
+   Chrono Widget (Editorial Clock + Pomodoro + Room Themes)
+   ========================================================= */
+.chrono-widget {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px 13px;
+  height: 100%;
+}
+
+.chrono-clock-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chrono-time {
+  font-family: var(--font-serif);
+  font-size: 48px;
+  line-height: 0.96;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.chrono-date {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  letter-spacing: 0.015em;
+}
+
+.chrono-timer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--divider);
+}
+
+.chrono-timer-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.chrono-ring {
+  width: 34px;
+  height: 34px;
+  transform: rotate(-90deg);
+}
+
+.chrono-timer-value {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.chrono-timer-label {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.chrono-theme-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.theme-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--divider);
+  background: var(--glass-bg-subtle);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: all var(--transition-fast);
+}
+
+.theme-chip:hover {
+  color: var(--text-primary);
+  background: var(--glass-bg-hover);
+}
+
+.theme-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.theme-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+/* =========================================================
+   App Launcher Widget (Windows Apps & Shortcuts)
+   ========================================================= */
+.launcher-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 12px 12px;
+  height: 100%;
+}
+
+.launcher-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.launcher-search-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.launcher-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.launcher-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px 0 28px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--divider);
+  background: var(--glass-bg-subtle);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.launcher-search::placeholder {
+  color: var(--text-muted);
+}
+
+.launcher-cats {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cat-pill {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.cat-pill:hover {
+  background: var(--glass-bg-hover);
+  color: var(--text-primary);
+}
+
+.cat-pill.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.launcher-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  align-content: start;
+  padding-right: 2px;
+}
+
+.app-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 7px 7px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--divider);
+  background: var(--glass-bg-subtle);
+  text-align: left;
+  transition: background var(--transition-fast), border-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.app-tile:hover {
+  background: var(--glass-bg-hover);
+  border-color: var(--glass-border);
+  transform: translateY(-1px);
+}
+
+.app-tile-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--glass-bg-elevated);
+  border: 1px solid var(--divider);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.app-tile-icon img {
+  width: 19px;
+  height: 19px;
+  object-fit: contain;
+}
+
+.app-tile-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.app-tile-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-tile-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--text-muted);
+  opacity: 0.45;
+  transition: opacity var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+
+.app-tile:hover .app-pin-btn,
+.app-pin-btn.is-pinned {
+  opacity: 1;
+}
+
+.app-pin-btn.is-pinned {
+  color: var(--accent);
+}
+
+.app-pin-btn:hover {
+  background: var(--glass-bg-hover);
+}
+
+.add-shortcut-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg-elevated);
+}
+
+.add-shortcut-form input {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--divider);
+  background: var(--glass-bg-subtle);
+  font-size: 11.5px;
+}
+
+.add-shortcut-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+/* =========================================================
+   Notes Widget (Spatial Scratchpad & Checklist)
+   ========================================================= */
+.notes-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  height: 100%;
+}
+
+.notes-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.note-tab {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  border: 1px solid transparent;
+  transition: all var(--transition-fast);
+}
+
+.note-tab:hover {
+  background: var(--glass-bg-hover);
+  color: var(--text-primary);
+}
+
+.note-tab.is-active {
+  background: var(--glass-bg-subtle);
+  border-color: var(--divider);
+  color: var(--text-primary);
+}
+
+.notes-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.note-title-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: none;
+  border-bottom: 1px solid var(--divider);
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.note-textarea {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  resize: none;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.55;
+  outline: none;
+  padding: 2px 4px;
+}
+
+.checklist-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.checklist-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: var(--glass-bg-subtle);
+}
+
+.checklist-check {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1px solid var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-inverse);
+  transition: all var(--transition-fast);
+}
+
+.checklist-check.is-done {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.checklist-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  font-size: 11.5px;
+  outline: none;
+}
+
+.checklist-input.is-done {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.checklist-add {
+  display: flex;
+  gap: 5px;
+}
+
+.checklist-add input {
+  flex: 1;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--divider);
+  background: var(--glass-bg-subtle);
+  font-size: 11px;
+}
+
+/* =========================================================
+   Tracking Widget (Live Face/Iris Diagnostic + Telemetry)
+   ========================================================= */
+.tracking-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px 11px;
+  height: 100%;
+}
+
+.tracking-top-row {
+  display: flex;
+  gap: 9px;
+  align-items: stretch;
+  flex: 1;
+  min-height: 0;
+}
+
+.tracking-canvas-wrap {
+  position: relative;
+  width: 118px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--divider);
+  background: rgba(14, 16, 20, 0.72);
+  flex-shrink: 0;
+}
+
+.tracking-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.privacy-toggle-btn {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(12, 13, 16, 0.68);
+  color: #f3efe8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tracking-stats {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 3px;
+}
+
+.stat-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.stat-val {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.tracking-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--divider);
+}
+
+.mini-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--divider);
+}
+
+.mini-toggle.is-active {
+  color: var(--accent);
+  border-color: var(--glass-border-focus);
+  background: var(--accent-soft);
+}
+
+/* =========================================================
+   Calculator Widget
+   ========================================================= */
+.calc-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px 12px;
+  height: 100%;
+}
+
+.calc-display {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--divider);
+  text-align: right;
+}
+
+.calc-expr {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  min-height: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.calc-val {
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.calc-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.calc-key {
+  border-radius: 8px;
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--divider);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.calc-key:hover {
+  background: var(--glass-bg-hover);
+}
+
+.calc-key:active {
+  transform: scale(0.96);
+}
+
+.calc-key.is-op {
+  color: var(--accent);
+}
+
+.calc-key.is-eq {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-inverse);
+}
+
+.calc-key.is-span2 {
+  grid-column: span 2;
+}
+
+/* =========================================================
+   Soundscape Widget
+   ========================================================= */
+.sound-widget {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px 12px;
+  height: 100%;
+}
+
+.sound-tracks {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.sound-track-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--divider);
+  background: var(--glass-bg-subtle);
+  text-align: left;
+  transition: all var(--transition-fast);
+}
+
+.sound-track-btn:hover {
+  background: var(--glass-bg-hover);
+}
+
+.sound-track-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.sound-track-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sound-track-desc {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.sound-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sound-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 20px;
+  width: 58px;
+  flex-shrink: 0;
+}
+
+.sound-bar {
+  flex: 1;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.8;
+  transition: height 90ms linear;
+}

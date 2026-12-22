@@ -1,0 +1,74 @@
+{
+  "name": "parallax-desk",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Face and eye-gaze tracked off-axis 3D spatial desktop for Windows (Electron + React + Three.js + MediaPipe)",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "test": "tsx --test src/math/offAxisProjection.test.ts src/tracking/oneEuroFilter.test.ts src/tracking/headPoseEstimator.test.ts",
+    "setup:mediapipe": "node scripts/setup-mediapipe.mjs",
+    "generate:icon": "node scripts/generate-icon.mjs",
+    "electron:dev": "node scripts/electron-dev.mjs",
+    "electron:start": "npm run build && electron .",
+    "dist:win": "npm run setup:mediapipe && npm run build && electron-builder --win nsis portable"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.5.0",
+    "lucide-react": "^1.95.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.188.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^9.1.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "oxlint": "^1.98.0",
+    "tsx": "^4.19.3",
+    "typescript": "~7.1.2",
+    "vite": "^8.4.5",
+    "wait-on": "^8.0.2"
+  },
+  "build": {
+    "appId": "com.parallaxdesk.app",
+    "productName": "ParallaxDesk",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "public/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "icon": "public/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

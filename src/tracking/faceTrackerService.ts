@@ -1,0 +1,701 @@
+import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
+import type { CalibrationConfig, TrackingMode, Vec2, Vec3 } from '../types/spatial';
+import { DEFAULT_CALIBRATION } from '../types/spatial';
+import {
+  clamp,
+  computePhysicalScreenMetrics,
+  getNeutralEyeZ,
+  MAX_EYE_Z,
+  MIN_EYE_Z,
+} from '../math/offAxisProjection';
+import {
+  estimateHeadAndGaze,
+  type LandmarkLike,
+} from './headPoseEstimator';
+import { OneEuroFilter2D, OneEuroFilter3D } from './oneEuroFilter';
+import { trackingBus } from './trackingBus';
+
+const LOCAL_WASM_PATH = './mediapipe/wasm';
+const LOCAL_MODEL_PATH = './models/face_landmarker.task';
+const CDN_WASM_PATH = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
+const CDN_MODEL_PATH =
+  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+
+const FACE_OVAL_INDICES = [
+  10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152,
+  148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109, 10,
+];
+const RIGHT_EYE_INDICES = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246, 33];
+const LEFT_EYE_INDICES = [362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398, 362];
+
+export class FaceTrackerService {
+  private landmarker: FaceLandmarker | null = null;
+  private videoEl: HTMLVideoElement | null = null;
+  private mediaStream: MediaStream | null = null;
+  private previewCanvas: HTMLCanvasElement | null = null;
+  private showVideo = false;
+  private rafId: number | null = null;
+  private disposed = false;
+  private initPromise: Promise<void> | null = null;
+
+  private mode: TrackingMode = 'mouse';
+  private calibration: CalibrationConfig = {
+    ...DEFAULT_CALIBRATION,
+    neutralOffset: { ...DEFAULT_CALIBRATION.neutralOffset },
+  };
+  private onCalibrationChange?: (cal: CalibrationConfig) => void;
+
+  private readonly eyeFilter = new OneEuroFilter3D({ minCutoff: 1.15, beta: 0.08, dCutoff: 1.0 });
+  private readonly gazeFilter = new OneEuroFilter2D({ minCutoff: 1.4, beta: 0.14, dCutoff: 1.0 });
+  private readonly mouseTargetEye: Vec3 = { x: 0, y: 0, z: getNeutralEyeZ(DEFAULT_CALIBRATION.screenPresetId) };
+  private readonly mouseTargetGaze: Vec2 = { x: 0, y: 0 };
+  private lastRawGaze: Vec2 = { x: 0, y: 0 };
+  private lastVideoTimestamp = -1;
+  private lastFrameMs = performance.now();
+  private trackingFrames = 0;
+  private trackingFpsTimer = performance.now();
+  private renderFrames = 0;
+  private renderFpsTimer = performance.now();
+  private lastLandmarks: LandmarkLike[] | null = null;
+  private pointerListenerAttached = false;
+
+  start(): void {
+    this.disposed = false;
+    this.attachPointerListeners();
+    if (this.rafId === null) {
+      this.lastFrameMs = performance.now();
+      this.rafId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  setCalibrationChangeListener(fn: (cal: CalibrationConfig) => void): void {
+    this.onCalibrationChange = fn;
+  }
+
+  setCalibration(cal: CalibrationConfig): void {
+    const prevPreset = this.calibration.screenPresetId;
+    this.calibration = {
+      ...cal,
+      neutralOffset: { ...cal.neutralOffset },
+      gazeCalibration: cal.gazeCalibration ? { ...cal.gazeCalibration } : null,
+    };
+    if (prevPreset !== cal.screenPresetId && this.mode !== 'camera') {
+      const neutralZ = getNeutralEyeZ(cal.screenPresetId);
+      this.mouseTargetEye.z = neutralZ;
+      trackingBus.current.eye.z = neutralZ;
+      trackingBus.current.rawEye.z = neutralZ;
+    }
+  }
+
+  getCalibration(): CalibrationConfig {
+    return this.calibration;
+  }
+
+  attachPreviewCanvas(canvas: HTMLCanvasElement | null): void {
+    this.previewCanvas = canvas;
+    if (canvas) {
+      this.drawPreview(this.lastLandmarks);
+    }
+  }
+
+  setShowVideo(show: boolean): void {
+    this.showVideo = show;
+    this.drawPreview(this.lastLandmarks);
+  }
+
+  recenter(): void {
+    const neutralZ = getNeutralEyeZ(this.calibration.screenPresetId);
+    if (this.mode === 'camera' && trackingBus.current.faceDetected) {
+      const raw = trackingBus.current.rawEye;
+      this.calibration = {
+        ...this.calibration,
+        neutralOffset: {
+          x: raw.x,
+          y: raw.y,
+          z: raw.z - neutralZ,
+        },
+      };
+      this.eyeFilter.reset({ x: 0, y: 0, z: neutralZ }, performance.now() / 1000);
+      trackingBus.current.eye = { x: 0, y: 0, z: neutralZ };
+      this.onCalibrationChange?.(this.calibration);
+    } else {
+      this.mouseTargetEye.x = 0;
+      this.mouseTargetEye.y = 0;
+      this.mouseTargetEye.z = neutralZ;
+      this.mouseTargetGaze.x = 0;
+      this.mouseTargetGaze.y = 0;
+      trackingBus.current.eye = { x: 0, y: 0, z: neutralZ };
+      trackingBus.current.gaze = { x: 0, y: 0 };
+      this.eyeFilter.reset({ x: 0, y: 0, z: neutralZ }, performance.now() / 1000);
+    }
+    trackingBus.emitFrame(true);
+  }
+
+  async setMode(nextMode: TrackingMode): Promise<void> {
+    if (this.mode === nextMode) {
+      if (nextMode === 'camera' && trackingBus.current.status === 'idle') {
+        await this.startCamera();
+      }
+      return;
+    }
+
+    this.mode = nextMode;
+    trackingBus.current.mode = nextMode;
+    this.eyeFilter.reset();
+    this.gazeFilter.reset();
+
+    if (nextMode === 'camera') {
+      await this.startCamera();
+    } else {
+      this.stopCameraStream();
+      trackingBus.current.faceDetected = false;
+      trackingBus.current.isBlinking = false;
+      trackingBus.current.trackingFps = 0;
+      trackingBus.current.status = 'idle';
+      trackingBus.current.statusMessage =
+        nextMode === 'demo'
+          ? 'Demo orbit active — autonomous off-axis head motion'
+          : 'Mouse parallax active — move pointer to explore depth';
+      this.lastLandmarks = null;
+      this.drawPreview(null);
+      trackingBus.emitFrame(true);
+    }
+  }
+
+  private async hasLocalMediaPipeAssets(): Promise<boolean> {
+    try {
+      const [wasmRes, modelRes] = await Promise.all([
+        fetch(`${LOCAL_WASM_PATH}/vision_wasm_internal.js`, { method: 'HEAD', cache: 'no-cache' }),
+        fetch(LOCAL_MODEL_PATH, { method: 'HEAD', cache: 'no-cache' }),
+      ]);
+      return wasmRes.ok && modelRes.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  private async ensureLandmarker(): Promise<boolean> {
+    if (this.landmarker) return true;
+    if (this.initPromise) {
+      await this.initPromise;
+      return this.landmarker !== null;
+    }
+
+    this.initPromise = (async () => {
+      const localAvailable = await this.hasLocalMediaPipeAssets();
+      const attempts: Array<{ wasm: string; model: string; source: 'local' | 'cdn' }> = localAvailable
+        ? [
+            { wasm: LOCAL_WASM_PATH, model: LOCAL_MODEL_PATH, source: 'local' },
+            { wasm: CDN_WASM_PATH, model: CDN_MODEL_PATH, source: 'cdn' },
+          ]
+        : [{ wasm: CDN_WASM_PATH, model: CDN_MODEL_PATH, source: 'cdn' }];
+
+      for (const attempt of attempts) {
+        try {
+          const vision = await FilesetResolver.forVisionTasks(attempt.wasm);
+          for (const delegate of ['GPU', 'CPU'] as const) {
+            try {
+              const instance = await FaceLandmarker.createFromOptions(vision, {
+                baseOptions: {
+                  modelAssetPath: attempt.model,
+                  delegate,
+                },
+                runningMode: 'VIDEO',
+                numFaces: 1,
+                minFaceDetectionConfidence: 0.5,
+                minFacePresenceConfidence: 0.5,
+                minTrackingConfidence: 0.5,
+                outputFaceBlendshapes: true,
+                outputFacialTransformationMatrixes: true,
+              });
+              this.landmarker = instance;
+              trackingBus.current.delegate = delegate;
+              trackingBus.current.modelSource = attempt.source;
+              return;
+            } catch (delegateErr) {
+              console.warn(`[FaceTracker] Failed delegate=${delegate} from ${attempt.source}:`, delegateErr);
+            }
+          }
+        } catch (err) {
+          console.warn(`[FaceTracker] Failed loading MediaPipe from ${attempt.source}:`, err);
+        }
+      }
+      throw new Error('Could not initialize MediaPipe FaceLandmarker from local assets or CDN.');
+    })();
+
+    try {
+      await this.initPromise;
+    } finally {
+      this.initPromise = null;
+    }
+    return this.landmarker !== null;
+  }
+
+  private async startCamera(): Promise<void> {
+    if (this.disposed) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      trackingBus.current.status = 'no-camera';
+      trackingBus.current.statusMessage = 'Camera API unavailable — falling back to Touch Parallax';
+      this.mode = 'mouse';
+      trackingBus.current.mode = 'mouse';
+      trackingBus.emitFrame(true);
+      return;
+    }
+
+    trackingBus.current.status = 'initializing';
+    trackingBus.current.statusMessage = 'Loading face & iris tracker…';
+    trackingBus.emitFrame(true);
+
+    try {
+      const isPortrait = window.innerHeight > window.innerWidth;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: isPortrait ? 480 : 640 },
+          height: { ideal: isPortrait ? 640 : 480 },
+          frameRate: { ideal: 30 },
+          facingMode: 'user',
+        },
+        audio: false,
+      });
+
+      if (this.disposed || this.mode !== 'camera') {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      this.mediaStream = stream;
+      if (!this.videoEl) {
+        const video = document.createElement('video');
+        video.playsInline = true;
+        video.muted = true;
+        video.autoplay = true;
+        video.setAttribute('playsinline', 'true');
+        video.setAttribute('muted', 'true');
+        video.setAttribute('autoplay', 'true');
+        this.videoEl = video;
+      }
+      this.videoEl.srcObject = stream;
+      await this.videoEl.play();
+
+      const ok = await this.ensureLandmarker();
+      if (!ok || this.disposed || this.mode !== 'camera') {
+        return;
+      }
+
+      trackingBus.current.status = 'active';
+      trackingBus.current.statusMessage = `Tracking active (${trackingBus.current.delegate} · ${trackingBus.current.modelSource})`;
+      trackingBus.emitFrame(true);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Camera permission denied';
+      console.warn('[FaceTracker] Camera start failed:', message);
+      this.stopCameraStream();
+      trackingBus.current.status = 'no-camera';
+      trackingBus.current.statusMessage = `Camera unavailable (${message}) — using Touch Parallax`;
+      this.mode = 'mouse';
+      trackingBus.current.mode = 'mouse';
+      trackingBus.emitFrame(true);
+    }
+  }
+
+  private stopCameraStream(): void {
+    if (this.mediaStream) {
+      this.mediaStream.getTracks().forEach((track) => track.stop());
+      this.mediaStream = null;
+    }
+    if (this.videoEl) {
+      this.videoEl.srcObject = null;
+    }
+  }
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (this.mode !== 'mouse') return;
+    if (e.pointerType === 'touch') {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('input, textarea, .window-body, .modal-panel, button')) {
+        return;
+      }
+    }
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const screen = computePhysicalScreenMetrics(w, h, this.calibration.screenPresetId);
+    const neutralZ = getNeutralEyeZ(this.calibration.screenPresetId);
+    const nx = (e.clientX / w - 0.5) * 2; // [-1, 1]
+    const ny = (e.clientY / h - 0.5) * 2; // [-1, 1] (+down)
+    const sens = clamp(this.calibration.depthSensitivity, 0.3, 2.2);
+    this.mouseTargetEye.x = nx * screen.screenW * 0.34 * sens;
+    this.mouseTargetEye.y = -ny * screen.screenH * 0.3 * sens;
+    this.mouseTargetEye.z = clamp(neutralZ - Math.abs(nx) * (neutralZ * 0.05), MIN_EYE_Z, MAX_EYE_Z);
+    this.mouseTargetGaze.x = clamp(nx, -1, 1);
+    this.mouseTargetGaze.y = clamp(ny, -1, 1);
+  };
+
+  private handlePointerLeave = (): void => {
+    if (this.mode !== 'mouse') return;
+    const neutralZ = getNeutralEyeZ(this.calibration.screenPresetId);
+    this.mouseTargetEye.x = 0;
+    this.mouseTargetEye.y = 0;
+    this.mouseTargetEye.z = neutralZ;
+    this.mouseTargetGaze.x = 0;
+    this.mouseTargetGaze.y = 0;
+  };
+
+  private attachPointerListeners(): void {
+    if (this.pointerListenerAttached) return;
+    this.pointerListenerAttached = true;
+    window.addEventListener('pointermove', this.handlePointerMove, { passive: true });
+    window.addEventListener('pointerleave', this.handlePointerLeave, { passive: true });
+  }
+
+  private detachPointerListeners(): void {
+    if (!this.pointerListenerAttached) return;
+    this.pointerListenerAttached = false;
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerleave', this.handlePointerLeave);
+  }
+
+  private tick = (nowMs: number): void => {
+    if (this.disposed) return;
+
+    const dtSec = clamp((nowMs - this.lastFrameMs) / 1000, 0.001, 0.1);
+    this.lastFrameMs = nowMs;
+
+    this.renderFrames += 1;
+    if (nowMs - this.renderFpsTimer >= 600) {
+      trackingBus.current.renderFps = Math.round((this.renderFrames * 1000) / (nowMs - this.renderFpsTimer));
+      this.renderFrames = 0;
+      this.renderFpsTimer = nowMs;
+    }
+
+    if (this.mode === 'camera') {
+      this.stepCamera(nowMs);
+    } else if (this.mode === 'demo') {
+      this.stepDemo(nowMs);
+    } else {
+      this.stepMouse(dtSec, nowMs);
+    }
+
+    trackingBus.current.gazeScreenPx.x =
+      (trackingBus.current.gaze.x * 0.5 + 0.5) * Math.max(1, window.innerWidth);
+    trackingBus.current.gazeScreenPx.y =
+      (trackingBus.current.gaze.y * 0.5 + 0.5) * Math.max(1, window.innerHeight);
+    trackingBus.current.timestampMs = nowMs;
+
+    trackingBus.emitFrame(false);
+    this.rafId = requestAnimationFrame(this.tick);
+  };
+
+  private stepCamera(nowMs: number): void {
+    const video = this.videoEl;
+    const landmarker = this.landmarker;
+    if (!video || !landmarker || video.readyState < 2 || video.videoWidth === 0) {
+      return;
+    }
+
+    const safeTs = nowMs > this.lastVideoTimestamp ? nowMs : this.lastVideoTimestamp + 1;
+    this.lastVideoTimestamp = safeTs;
+
+    let result;
+    try {
+      result = landmarker.detectForVideo(video, safeTs);
+    } catch (err) {
+      console.warn('[FaceTracker] detectForVideo error:', err);
+      return;
+    }
+
+    this.trackingFrames += 1;
+    if (nowMs - this.trackingFpsTimer >= 600) {
+      trackingBus.current.trackingFps = Math.round((this.trackingFrames * 1000) / (nowMs - this.trackingFpsTimer));
+      this.trackingFrames = 0;
+      this.trackingFpsTimer = nowMs;
+    }
+
+    const landmarks = result.faceLandmarks?.[0];
+    if (!landmarks || landmarks.length < 468) {
+      trackingBus.current.faceDetected = false;
+      this.lastLandmarks = null;
+      this.drawPreview(null);
+      return;
+    }
+
+    this.lastLandmarks = landmarks;
+    const estimate = estimateHeadAndGaze(
+      landmarks,
+      video.videoWidth,
+      video.videoHeight,
+      this.calibration,
+      {
+        transformationMatrix: result.facialTransformationMatrixes?.[0],
+        blendshapes: result.faceBlendshapes?.[0]?.categories,
+        previousGaze: this.lastRawGaze,
+      }
+    );
+
+    if (!estimate) {
+      trackingBus.current.faceDetected = false;
+      return;
+    }
+
+    const tsSec = safeTs / 1000;
+    const smoothEye = this.eyeFilter.filter(estimate.eye, tsSec);
+    const smoothGaze = this.gazeFilter.filter(estimate.gaze, tsSec);
+
+    if (!estimate.isBlinking) {
+      this.lastRawGaze = estimate.rawGaze;
+    }
+
+    trackingBus.current.faceDetected = true;
+    trackingBus.current.rawEye = estimate.rawEye;
+    trackingBus.current.eye = {
+      x: smoothEye.x,
+      y: smoothEye.y,
+      z: clamp(smoothEye.z, MIN_EYE_Z, MAX_EYE_Z),
+    };
+    trackingBus.current.rawGaze = estimate.rawGaze;
+    trackingBus.current.gaze = smoothGaze;
+    trackingBus.current.yaw = estimate.yaw;
+    trackingBus.current.pitch = estimate.pitch;
+    trackingBus.current.roll = estimate.roll;
+    trackingBus.current.isBlinking = estimate.isBlinking;
+    trackingBus.current.blinkLeft = estimate.blinkLeft;
+    trackingBus.current.blinkRight = estimate.blinkRight;
+
+    this.drawPreview(landmarks);
+  }
+
+  private stepMouse(dtSec: number, nowMs: number): void {
+    const k = 1 - Math.exp(-dtSec * 8.5);
+    const eye = trackingBus.current.eye;
+    eye.x += (this.mouseTargetEye.x - eye.x) * k;
+    eye.y += (this.mouseTargetEye.y - eye.y) * k;
+    eye.z += (this.mouseTargetEye.z - eye.z) * k;
+    trackingBus.current.rawEye = { ...eye };
+
+    const g = trackingBus.current.gaze;
+    g.x += (this.mouseTargetGaze.x - g.x) * k;
+    g.y += (this.mouseTargetGaze.y - g.y) * k;
+    trackingBus.current.rawGaze = { ...g };
+    trackingBus.current.yaw = g.x * 0.28;
+    trackingBus.current.pitch = -g.y * 0.22;
+    trackingBus.current.roll = 0;
+
+    if (this.previewCanvas) {
+      this.drawSyntheticPreview(nowMs);
+    }
+  }
+
+  private stepDemo(nowMs: number): void {
+    const t = nowMs / 1000;
+    const screen = computePhysicalScreenMetrics(
+      Math.max(1, window.innerWidth),
+      Math.max(1, window.innerHeight),
+      this.calibration.screenPresetId
+    );
+    const neutralZ = getNeutralEyeZ(this.calibration.screenPresetId);
+    const sens = clamp(this.calibration.depthSensitivity, 0.3, 2.2);
+    const x = Math.sin(t * 0.65) * screen.screenW * 0.3 * sens;
+    const y = Math.sin(t * 1.3) * screen.screenH * 0.22 * sens;
+    const z = neutralZ + Math.cos(t * 0.45) * (neutralZ * 0.14) * sens;
+
+    trackingBus.current.eye = { x, y, z: clamp(z, MIN_EYE_Z, MAX_EYE_Z) };
+    trackingBus.current.rawEye = { ...trackingBus.current.eye };
+
+    const gx = Math.sin(t * 0.5) * 0.68;
+    const gy = Math.cos(t * 0.37) * 0.42;
+    trackingBus.current.gaze = { x: gx, y: gy };
+    trackingBus.current.rawGaze = { x: gx, y: gy };
+    trackingBus.current.yaw = (x / Math.max(0.05, screen.screenW * 0.3)) * 0.25;
+    trackingBus.current.pitch = -(y / Math.max(0.05, screen.screenH * 0.22)) * 0.18;
+    trackingBus.current.roll = Math.sin(t * 0.4) * 0.04;
+    trackingBus.current.faceDetected = true;
+
+    if (this.previewCanvas) {
+      this.drawSyntheticPreview(nowMs);
+    }
+  }
+
+  private drawSyntheticPreview(nowMs: number): void {
+    const canvas = this.previewCanvas;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle matte charcoal blueprint surface
+    ctx.fillStyle = 'rgba(18, 19, 22, 0.72)';
+    ctx.fillRect(0, 0, w, h);
+
+    const screen = computePhysicalScreenMetrics(
+      Math.max(1, window.innerWidth),
+      Math.max(1, window.innerHeight),
+      this.calibration.screenPresetId
+    );
+    const neutralZ = getNeutralEyeZ(this.calibration.screenPresetId);
+    const eye = trackingBus.current.eye;
+    const gaze = trackingBus.current.gaze;
+    const cx = w * 0.5 + (eye.x / Math.max(0.04, screen.screenW * 0.45)) * (w * 0.25);
+    const cy = h * 0.5 - (eye.y / Math.max(0.04, screen.screenH * 0.45)) * (h * 0.25);
+    const scale = clamp(neutralZ / Math.max(0.15, eye.z), 0.7, 1.35);
+
+    // Minimalist wireframe head ellipse
+    ctx.strokeStyle = 'rgba(243, 239, 232, 0.24)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 34 * scale, 45 * scale, trackingBus.current.roll, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Crosshair reference lines
+    ctx.strokeStyle = 'rgba(201, 156, 88, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, 12);
+    ctx.lineTo(w * 0.5, h - 12);
+    ctx.moveTo(16, h * 0.5);
+    ctx.lineTo(w - 16, h * 0.5);
+    ctx.stroke();
+
+    // Two stylized eye sockets + iris dots tracking gaze
+    const eyeSep = 15 * scale;
+    const eyeY = cy - 6 * scale;
+    for (const sign of [-1, 1]) {
+      const ex = cx + sign * eyeSep;
+      ctx.strokeStyle = 'rgba(243, 239, 232, 0.48)';
+      ctx.beginPath();
+      ctx.ellipse(ex, eyeY, 8 * scale, 4.5 * scale, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#c99c58';
+      ctx.beginPath();
+      ctx.arc(ex + gaze.x * 3.5 * scale, eyeY + gaze.y * 1.8 * scale, 2.3 * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle gaze vector ray
+    ctx.strokeStyle = 'rgba(201, 156, 88, 0.55)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(cx, eyeY);
+    ctx.lineTo(cx + gaze.x * 58, eyeY + gaze.y * 38);
+    ctx.stroke();
+
+    // Mode tag
+    ctx.fillStyle = 'rgba(243, 239, 232, 0.54)';
+    ctx.font = '500 9.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    const isNarrow = window.innerWidth < 820;
+    const label =
+      this.mode === 'demo'
+        ? `DEMO ORBIT${Math.sin(nowMs / 500) * 0.5 + 0.5 > 0.2 ? ' ●' : ' ○'}`
+        : isNarrow
+          ? 'TOUCH'
+          : 'MOUSE';
+    ctx.fillText(label, w * 0.5, h - 10);
+    ctx.textAlign = 'left';
+  }
+
+  private drawPreview(landmarks: LandmarkLike[] | null): void {
+    const canvas = this.previewCanvas;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    if (this.mode !== 'camera') {
+      this.drawSyntheticPreview(performance.now());
+      return;
+    }
+
+    const video = this.videoEl;
+    if (this.showVideo && video && video.readyState >= 2) {
+      ctx.save();
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, 0, 0, w, h);
+      ctx.restore();
+      ctx.fillStyle = 'rgba(14, 15, 18, 0.28)';
+      ctx.fillRect(0, 0, w, h);
+    } else {
+      ctx.fillStyle = 'rgba(18, 19, 22, 0.85)';
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    if (!landmarks || landmarks.length < 468) {
+      ctx.fillStyle = 'rgba(243, 239, 232, 0.45)';
+      ctx.font = '500 11px "JetBrains Mono", monospace';
+      ctx.fillText('AWAITING FACE IN FRAME', 14, h * 0.5 + 4);
+      return;
+    }
+
+    const drawPath = (indices: number[], stroke: string, lineWidth = 1.2) => {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineWidth;
+      ctx.beginPath();
+      indices.forEach((idx, i) => {
+        const pt = landmarks[idx];
+        if (!pt) return;
+        const px = (1 - pt.x) * w;
+        const py = pt.y * h;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+    };
+
+    drawPath(FACE_OVAL_INDICES, 'rgba(243, 239, 232, 0.34)', 1.1);
+    drawPath(RIGHT_EYE_INDICES, 'rgba(243, 239, 232, 0.72)', 1.25);
+    drawPath(LEFT_EYE_INDICES, 'rgba(243, 239, 232, 0.72)', 1.25);
+
+    const irisR = landmarks[468];
+    const irisL = landmarks[473];
+    for (const iris of [irisR, irisL]) {
+      if (!iris) continue;
+      const ix = (1 - iris.x) * w;
+      const iy = iris.y * h;
+      ctx.strokeStyle = '#c99c58';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#f3efe8';
+      ctx.beginPath();
+      ctx.arc(ix, iy, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (irisR && irisL) {
+      const midX = (1 - (irisR.x + irisL.x) * 0.5) * w;
+      const midY = (irisR.y + irisL.y) * 0.5 * h;
+      ctx.strokeStyle = 'rgba(201, 156, 88, 0.75)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(midX, midY);
+      ctx.lineTo(
+        midX + trackingBus.current.gaze.x * 52,
+        midY + trackingBus.current.gaze.y * 34
+      );
+      ctx.stroke();
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.detachPointerListeners();
+    this.stopCameraStream();
+    if (this.landmarker) {
+      try {
+        this.landmarker.close();
+      } catch {
+        // Ignore teardown errors
+      }
+      this.landmarker = null;
+    }
+  }
+}

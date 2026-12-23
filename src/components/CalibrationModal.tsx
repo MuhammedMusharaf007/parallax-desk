@@ -1,24 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Crosshair, LocateFixed, RotateCcw, X } from 'lucide-react';
 import { useDesktop } from '../state/desktopStore';
-import {
-  fitGazeCalibration,
-  type GazeCalibrationSample,
-} from '../tracking/headPoseEstimator';
-import { trackingBus } from '../tracking/trackingBus';
 import {
   SCREEN_PRESETS,
   type CameraMountPosition,
   type ThemeId,
 } from '../types/spatial';
-
-const GAZE_TARGETS: Array<{ id: string; label: string; normX: number; normY: number }> = [
-  { id: 'center', label: 'Center', normX: 0, normY: 0 },
-  { id: 'tl', label: 'Top Left', normX: -0.74, normY: -0.68 },
-  { id: 'tr', label: 'Top Right', normX: 0.74, normY: -0.68 },
-  { id: 'br', label: 'Bottom Right', normX: 0.74, normY: 0.68 },
-  { id: 'bl', label: 'Bottom Left', normX: -0.74, normY: 0.68 },
-];
 
 const MOUNT_OPTIONS: Array<{ id: CameraMountPosition; label: string }> = [
   { id: 'top', label: 'Top Bezel' },
@@ -36,6 +23,7 @@ export function CalibrationModal() {
   const {
     calibrationOpen,
     setCalibrationOpen,
+    openGazeWizard,
     calibration,
     updateCalibration,
     recenter,
@@ -49,8 +37,6 @@ export function CalibrationModal() {
     isElectron,
   } = useDesktop();
 
-  const [calStep, setCalStep] = useState<number | null>(null);
-  const [samples, setSamples] = useState<GazeCalibrationSample[]>([]);
   const [autoLaunch, setAutoLaunch] = useState(false);
 
   useEffect(() => {
@@ -58,93 +44,7 @@ export function CalibrationModal() {
     void window.parallaxDesktop?.getAutoLaunch().then((val) => setAutoLaunch(val));
   }, [isElectron, calibrationOpen]);
 
-  const recordGazeSample = useCallback(() => {
-    if (calStep === null) return;
-    const target = GAZE_TARGETS[calStep];
-    const currentRaw = { ...trackingBus.current.rawGaze };
-    const nextSamples = [
-      ...samples,
-      {
-        rawGaze: currentRaw,
-        targetScreenNorm: { x: target.normX, y: target.normY },
-      },
-    ];
-
-    if (calStep + 1 < GAZE_TARGETS.length) {
-      setSamples(nextSamples);
-      setCalStep(calStep + 1);
-    } else {
-      const matrix = fitGazeCalibration(nextSamples);
-      setCalStep(null);
-      setSamples([]);
-      if (matrix) {
-        updateCalibration({ gazeCalibration: matrix });
-        notify(
-          `5-point eye-gaze calibrated (residual ${(matrix.residual * 100).toFixed(1)}%)`,
-          'success'
-        );
-      } else {
-        notify('Could not fit gaze calibration — ensure face is clearly visible', 'warn');
-      }
-    }
-  }, [calStep, samples, updateCalibration, notify]);
-
-  useEffect(() => {
-    if (calStep === null) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.code === 'Space' || e.code === 'Enter') {
-        e.preventDefault();
-        recordGazeSample();
-      } else if (e.code === 'Escape') {
-        setCalStep(null);
-        setSamples([]);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [calStep, recordGazeSample]);
-
   if (!calibrationOpen) return null;
-
-  if (calStep !== null) {
-    const target = GAZE_TARGETS[calStep];
-    const leftPct = (target.normX * 0.5 + 0.5) * 100;
-    const topPct = (target.normY * 0.5 + 0.5) * 100;
-    return (
-      <div className="gaze-cal-overlay" role="dialog" aria-modal="true" aria-label="5-point eye-gaze calibration">
-        <div className="gaze-cal-instructions">
-          <div style={{ fontSize: 15, fontWeight: 600 }}>
-            Target {calStep + 1} of {GAZE_TARGETS.length} — {target.label}
-          </div>
-          <div style={{ fontSize: 12.5, color: 'rgba(243,239,232,0.72)' }}>
-            Look directly at the brass reticle, keep your head relaxed, then click it or press{' '}
-            <strong className="mono">Space</strong>.
-          </div>
-          <div style={{ marginTop: 10 }}>
-            <button
-              type="button"
-              className="subtle-btn"
-              onClick={() => {
-                setCalStep(null);
-                setSamples([]);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-        <button
-          type="button"
-          className="gaze-cal-target"
-          style={{ left: `${leftPct}%`, top: `${topPct}%` }}
-          onClick={recordGazeSample}
-          aria-label={`Record calibration sample for ${target.label}`}
-        >
-          <span className="gaze-cal-dot" />
-        </button>
-      </div>
-    );
-  }
 
   return (
     <div
@@ -335,7 +235,7 @@ export function CalibrationModal() {
                 type="button"
                 className="subtle-btn"
                 onClick={() => {
-                  updateCalibration({ gazeCalibration: null });
+                  updateCalibration({ gazeCalibration: null, irisCalibration: null });
                   notify('Reset eye-gaze calibration');
                 }}
               >
@@ -347,13 +247,10 @@ export function CalibrationModal() {
           <button
             type="button"
             className="subtle-btn is-primary"
-            onClick={() => {
-              setSamples([]);
-              setCalStep(0);
-            }}
+            onClick={openGazeWizard}
           >
             <Crosshair size={13} />
-            5-Point Gaze Calibrate
+            9-Point Eye Calibration
           </button>
         </div>
       </div>

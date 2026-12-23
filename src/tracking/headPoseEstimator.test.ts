@@ -3,6 +3,8 @@ import test from 'node:test';
 import { DEFAULT_CALIBRATION } from '../types/spatial.ts';
 import {
   applyGazeCalibration,
+  computeTrimmedMeanVec2,
+  computeTrimmedMeanVec3,
   estimateHeadAndGaze,
   extractHeadEulerFromMatrix,
   fitGazeCalibration,
@@ -216,4 +218,151 @@ test('5-point affine gaze calibration fits accurately with low residual', () => 
   const mapped = applyGazeCalibration(samples[1].rawGaze, matrix);
   assert.ok(Math.abs(mapped.x - -0.75) < 0.02);
   assert.ok(Math.abs(mapped.y - -0.7) < 0.02);
+});
+
+test('9-point quadratic calibration accurately maps asymmetric phone top-bezel iris range', () => {
+  // Simulate small vertical span (~0.14), downward camera offset (+0.42), and mild curvature
+  const targets = [
+    { x: 0, y: 0 },
+    { x: -0.8, y: -0.78 },
+    { x: 0, y: -0.78 },
+    { x: 0.8, y: -0.78 },
+    { x: 0.8, y: 0 },
+    { x: 0.8, y: 0.78 },
+    { x: 0, y: 0.78 },
+    { x: -0.8, y: 0.78 },
+    { x: -0.8, y: 0 },
+  ];
+  const samples = targets.map((targetScreenNorm) => {
+    const sx = targetScreenNorm.x;
+    const sy = targetScreenNorm.y;
+    return {
+      targetScreenNorm,
+      rawGaze: {
+        x: sx * 0.24 + sy * 0.015 + sx * sy * 0.018 + 0.03,
+        y: sy * 0.09 + 0.42 + sx * sx * 0.012,
+      },
+    };
+  });
+
+  const matrix = fitGazeCalibration(samples, 0.005);
+  assert.ok(matrix);
+  assert.ok(matrix.residual < 0.03, `Expected residual < 0.03, got ${matrix.residual}`);
+  for (const s of samples) {
+    const mapped = applyGazeCalibration(s.rawGaze, matrix);
+    assert.ok(
+      Math.abs(mapped.x - s.targetScreenNorm.x) < 0.04,
+      `Expected X close to ${s.targetScreenNorm.x}, got ${mapped.x}`
+    );
+    assert.ok(
+      Math.abs(mapped.y - s.targetScreenNorm.y) < 0.04,
+      `Expected Y close to ${s.targetScreenNorm.y}, got ${mapped.y}`
+    );
+  }
+});
+
+test('computeTrimmedMeanVec2 and computeTrimmedMeanVec3 reject extreme outliers', () => {
+  const v2 = computeTrimmedMeanVec2([
+    { x: -9.5, y: 8.2 },
+    { x: 0.1, y: 0.2 },
+    { x: 0.12, y: 0.21 },
+    { x: 0.08, y: 0.19 },
+    { x: 7.4, y: -6.9 },
+  ]);
+  assert.ok(v2);
+  assert.ok(Math.abs(v2.x - 0.1) < 1e-6);
+  assert.ok(Math.abs(v2.y - 0.2) < 1e-6);
+
+  const v3 = computeTrimmedMeanVec3([
+    { x: -5, y: 9, z: 0.1 },
+    { x: 0.01, y: 0.02, z: 0.4 },
+    { x: 0.02, y: 0.03, z: 0.42 },
+    { x: 0.0, y: 0.01, z: 0.38 },
+    { x: 4, y: -8, z: 1.9 },
+  ]);
+  assert.ok(v3);
+  assert.ok(Math.abs(v3.x - 0.01) < 1e-6);
+  assert.ok(Math.abs(v3.y - 0.02) < 1e-6);
+  assert.ok(Math.abs(v3.z - 0.4) < 1e-6);
+});
+
+test('fitGazeCalibration returns null when raw iris signal is flat or degenerate', () => {
+  const flatSamples = [
+    { rawGaze: { x: 0.1, y: 0.2 }, targetScreenNorm: { x: -0.8, y: -0.78 } },
+    { rawGaze: { x: 0.102, y: 0.201 }, targetScreenNorm: { x: 0, y: 0 } },
+    { rawGaze: { x: 0.099, y: 0.199 }, targetScreenNorm: { x: 0.8, y: 0.78 } },
+    { rawGaze: { x: 0.101, y: 0.2 }, targetScreenNorm: { x: -0.8, y: 0.78 } },
+    { rawGaze: { x: 0.1, y: 0.202 }, targetScreenNorm: { x: 0.8, y: -0.78 } },
+  ];
+  assert.equal(fitGazeCalibration(flatSamples), null);
+});
+
+test('calibrated gaze and irisGaze remain invariant when neutralIrisOffset changes later', () => {
+  const targets = [
+    { x: 0, y: 0 },
+    { x: -0.8, y: -0.78 },
+    { x: 0.8, y: -0.78 },
+    { x: -0.8, y: 0.78 },
+    { x: 0.8, y: 0.78 },
+  ];
+  const samples = targets.map((t) => ({
+    targetScreenNorm: t,
+    rawGaze: { x: t.x * 0.4 + 0.05, y: t.y * 0.35 + 0.08 },
+  }));
+  const matrix = fitGazeCalibration(samples, 1e-3);
+  assert.ok(matrix);
+
+  const lms = buildSyntheticFace(0, 0, 1.0, -0.45, 0.3);
+  const a = estimateHeadAndGaze(lms, 640, 480, {
+    ...DEFAULT_CALIBRATION,
+    gazeCalibration: matrix,
+    irisCalibration: matrix,
+    neutralIrisOffset: { x: 0, y: 0 },
+  });
+  const b = estimateHeadAndGaze(lms, 640, 480, {
+    ...DEFAULT_CALIBRATION,
+    gazeCalibration: matrix,
+    irisCalibration: matrix,
+    neutralIrisOffset: { x: 0.45, y: -0.35 },
+  });
+  assert.ok(a && b);
+  assert.ok(Math.abs(a.gaze.x - b.gaze.x) < 1e-9);
+  assert.ok(Math.abs(a.gaze.y - b.gaze.y) < 1e-9);
+  assert.ok(Math.abs(a.irisGaze.x - b.irisGaze.x) < 1e-9);
+  assert.ok(Math.abs(a.irisGaze.y - b.irisGaze.y) < 1e-9);
+});
+
+test('extreme off-screen raw inputs stay bounded within [-1, 1] without NaN or fold-back', () => {
+  const targets = [
+    { x: 0, y: 0 },
+    { x: -0.8, y: -0.78 },
+    { x: 0, y: -0.78 },
+    { x: 0.8, y: -0.78 },
+    { x: 0.8, y: 0 },
+    { x: 0.8, y: 0.78 },
+    { x: 0, y: 0.78 },
+    { x: -0.8, y: 0.78 },
+    { x: -0.8, y: 0 },
+  ];
+  const samples = targets.map((t) => ({
+    targetScreenNorm: t,
+    rawGaze: {
+      x: t.x * 0.3 + t.x * t.y * 0.02,
+      y: t.y * 0.2 + t.x * t.x * 0.015,
+    },
+  }));
+  const matrix = fitGazeCalibration(samples);
+  assert.ok(matrix);
+
+  for (const raw of [
+    { x: 5, y: 5 },
+    { x: -5, y: -5 },
+    { x: 5, y: -5 },
+    { x: -5, y: 5 },
+  ]) {
+    const out = applyGazeCalibration(raw, matrix);
+    assert.ok(Number.isFinite(out.x) && Number.isFinite(out.y));
+    assert.ok(out.x >= -1 && out.x <= 1);
+    assert.ok(out.y >= -1 && out.y <= 1);
+  }
 });

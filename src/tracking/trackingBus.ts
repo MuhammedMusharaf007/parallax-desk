@@ -10,7 +10,9 @@ const INITIAL_TRACKING_STATE: TrackingState = {
   rawEye: { x: 0, y: 0, z: DEFAULT_EYE_Z },
   gaze: { x: 0, y: 0 },
   irisGaze: { x: 0, y: 0 },
+  rawIrisGaze: { x: 0, y: 0 },
   rawGaze: { x: 0, y: 0 },
+  cameraFrameSeq: 0,
   yaw: 0,
   pitch: 0,
   roll: 0,
@@ -44,6 +46,7 @@ class TrackingBus {
     rawEye: { ...INITIAL_TRACKING_STATE.rawEye },
     gaze: { ...INITIAL_TRACKING_STATE.gaze },
     irisGaze: { ...INITIAL_TRACKING_STATE.irisGaze },
+    rawIrisGaze: { ...INITIAL_TRACKING_STATE.rawIrisGaze },
     rawGaze: { ...INITIAL_TRACKING_STATE.rawGaze },
     gazeScreenPx: { ...INITIAL_TRACKING_STATE.gazeScreenPx },
   };
@@ -75,6 +78,7 @@ class TrackingBus {
       rawEye: { ...this.current.rawEye },
       gaze: { ...this.current.gaze },
       irisGaze: { ...this.current.irisGaze },
+      rawIrisGaze: { ...this.current.rawIrisGaze },
       rawGaze: { ...this.current.rawGaze },
       gazeScreenPx: { ...this.current.gazeScreenPx },
     };

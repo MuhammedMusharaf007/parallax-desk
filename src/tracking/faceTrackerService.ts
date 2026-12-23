@@ -32,7 +32,7 @@ export class FaceTrackerService {
   private landmarker: FaceLandmarker | null = null;
   private videoEl: HTMLVideoElement | null = null;
   private mediaStream: MediaStream | null = null;
-  private previewCanvas: HTMLCanvasElement | null = null;
+  private readonly previewCanvases = new Set<HTMLCanvasElement>();
   private showVideo = false;
   private rafId: number | null = null;
   private disposed = false;
@@ -82,6 +82,7 @@ export class FaceTrackerService {
       neutralOffset: { ...cal.neutralOffset },
       neutralIrisOffset: { ...(cal.neutralIrisOffset ?? { x: 0, y: 0 }) },
       gazeCalibration: cal.gazeCalibration ? { ...cal.gazeCalibration } : null,
+      irisCalibration: cal.irisCalibration ? { ...cal.irisCalibration } : null,
     };
     if (prevPreset !== cal.screenPresetId && this.mode !== 'camera') {
       const neutralZ = getNeutralEyeZ(cal.screenPresetId);
@@ -97,10 +98,14 @@ export class FaceTrackerService {
   }
 
   attachPreviewCanvas(canvas: HTMLCanvasElement | null): void {
-    this.previewCanvas = canvas;
-    if (canvas) {
-      this.drawPreview(this.lastLandmarks);
-    }
+    if (!canvas) return;
+    this.previewCanvases.add(canvas);
+    this.drawPreviewToCanvas(canvas, this.lastLandmarks);
+  }
+
+  detachPreviewCanvas(canvas: HTMLCanvasElement | null): void {
+    if (!canvas) return;
+    this.previewCanvases.delete(canvas);
   }
 
   setShowVideo(show: boolean): void {
@@ -113,6 +118,9 @@ export class FaceTrackerService {
     const nowSec = performance.now() / 1000;
     if (this.mode === 'camera' && trackingBus.current.faceDetected) {
       const raw = trackingBus.current.rawEye;
+      const hasCalibration = Boolean(
+        this.calibration.gazeCalibration || this.calibration.irisCalibration
+      );
       this.calibration = {
         ...this.calibration,
         neutralOffset: {
@@ -120,18 +128,24 @@ export class FaceTrackerService {
           y: raw.y,
           z: raw.z - neutralZ,
         },
-        neutralIrisOffset: {
-          x: this.lastRawIrisGaze.x,
-          y: this.lastRawIrisGaze.y,
-        },
+        ...(hasCalibration
+          ? {}
+          : {
+              neutralIrisOffset: {
+                x: this.lastRawIrisGaze.x,
+                y: this.lastRawIrisGaze.y,
+              },
+            }),
       };
       this.eyeFilter.reset({ x: 0, y: 0, z: neutralZ }, nowSec);
-      this.irisFilter.reset({ x: 0, y: 0 }, nowSec);
-      this.gazeFilter.reset({ x: 0, y: 0 }, nowSec);
       trackingBus.current.eye = { x: 0, y: 0, z: neutralZ };
       trackingBus.current.effectiveEye = { x: 0, y: 0, z: neutralZ };
-      trackingBus.current.irisGaze = { x: 0, y: 0 };
-      trackingBus.current.gaze = { x: 0, y: 0 };
+      if (!hasCalibration) {
+        this.irisFilter.reset({ x: 0, y: 0 }, nowSec);
+        this.gazeFilter.reset({ x: 0, y: 0 }, nowSec);
+        trackingBus.current.irisGaze = { x: 0, y: 0 };
+        trackingBus.current.gaze = { x: 0, y: 0 };
+      }
       this.onCalibrationChange?.(this.calibration);
     } else {
       this.mouseTargetEye.x = 0;
@@ -142,6 +156,7 @@ export class FaceTrackerService {
       trackingBus.current.eye = { x: 0, y: 0, z: neutralZ };
       trackingBus.current.effectiveEye = { x: 0, y: 0, z: neutralZ };
       trackingBus.current.irisGaze = { x: 0, y: 0 };
+      trackingBus.current.rawIrisGaze = { x: 0, y: 0 };
       trackingBus.current.gaze = { x: 0, y: 0 };
       this.eyeFilter.reset({ x: 0, y: 0, z: neutralZ }, nowSec);
       this.irisFilter.reset({ x: 0, y: 0 }, nowSec);
@@ -396,12 +411,16 @@ export class FaceTrackerService {
         );
         const strength = clamp(this.calibration.irisParallaxStrength ?? 0.55, 0, 1);
         const eye = trackingBus.current.eye;
-        const iris = trackingBus.current.irisGaze;
+        const look = this.calibration.irisCalibration
+          ? trackingBus.current.irisGaze
+          : this.calibration.gazeCalibration
+            ? trackingBus.current.gaze
+            : trackingBus.current.irisGaze;
         const maxX = screen.screenW * 0.42;
         const maxY = screen.screenH * 0.36;
         trackingBus.current.effectiveEye = {
-          x: clamp(eye.x + iris.x * screen.screenW * 0.28 * strength, -maxX, maxX),
-          y: clamp(eye.y - iris.y * screen.screenH * 0.22 * strength, -maxY, maxY),
+          x: clamp(eye.x + look.x * screen.screenW * 0.28 * strength, -maxX, maxX),
+          y: clamp(eye.y - look.y * screen.screenH * 0.22 * strength, -maxY, maxY),
           z: eye.z,
         };
       } else {
@@ -411,10 +430,12 @@ export class FaceTrackerService {
       this.stepDemo(nowMs);
       trackingBus.current.effectiveEye = { ...trackingBus.current.eye };
       trackingBus.current.irisGaze = { ...trackingBus.current.gaze };
+      trackingBus.current.rawIrisGaze = { ...trackingBus.current.gaze };
     } else {
       this.stepMouse(dtSec, nowMs);
       trackingBus.current.effectiveEye = { ...trackingBus.current.eye };
       trackingBus.current.irisGaze = { ...trackingBus.current.gaze };
+      trackingBus.current.rawIrisGaze = { ...trackingBus.current.gaze };
     }
 
     trackingBus.current.gazeScreenPx.x =
@@ -490,6 +511,7 @@ export class FaceTrackerService {
     }
 
     trackingBus.current.faceDetected = true;
+    trackingBus.current.cameraFrameSeq += 1;
     trackingBus.current.rawEye = estimate.rawEye;
     trackingBus.current.eye = {
       x: smoothEye.x,
@@ -497,6 +519,7 @@ export class FaceTrackerService {
       z: clamp(smoothEye.z, MIN_EYE_Z, MAX_EYE_Z),
     };
     trackingBus.current.irisGaze = smoothIris;
+    trackingBus.current.rawIrisGaze = estimate.rawIrisGaze;
     trackingBus.current.rawGaze = estimate.rawGaze;
     trackingBus.current.gaze = smoothGaze;
     trackingBus.current.yaw = estimate.yaw;
@@ -525,7 +548,7 @@ export class FaceTrackerService {
     trackingBus.current.pitch = -g.y * 0.22;
     trackingBus.current.roll = 0;
 
-    if (this.previewCanvas) {
+    if (this.previewCanvases.size > 0) {
       this.drawSyntheticPreview(nowMs);
     }
   }
@@ -555,14 +578,12 @@ export class FaceTrackerService {
     trackingBus.current.roll = Math.sin(t * 0.4) * 0.04;
     trackingBus.current.faceDetected = true;
 
-    if (this.previewCanvas) {
+    if (this.previewCanvases.size > 0) {
       this.drawSyntheticPreview(nowMs);
     }
   }
 
-  private drawSyntheticPreview(nowMs: number): void {
-    const canvas = this.previewCanvas;
-    if (!canvas) return;
+  private drawSyntheticPreviewToCanvas(canvas: HTMLCanvasElement, nowMs: number): void {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -642,9 +663,13 @@ export class FaceTrackerService {
     ctx.textAlign = 'left';
   }
 
-  private drawPreview(landmarks: LandmarkLike[] | null): void {
-    const canvas = this.previewCanvas;
-    if (!canvas) return;
+  private drawSyntheticPreview(nowMs: number): void {
+    for (const canvas of this.previewCanvases) {
+      this.drawSyntheticPreviewToCanvas(canvas, nowMs);
+    }
+  }
+
+  private drawPreviewToCanvas(canvas: HTMLCanvasElement, landmarks: LandmarkLike[] | null): void {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const w = canvas.width;
@@ -652,7 +677,7 @@ export class FaceTrackerService {
     ctx.clearRect(0, 0, w, h);
 
     if (this.mode !== 'camera') {
-      this.drawSyntheticPreview(performance.now());
+      this.drawSyntheticPreviewToCanvas(canvas, performance.now());
       return;
     }
 
@@ -806,6 +831,12 @@ export class FaceTrackerService {
     }
 
     drawIrisGauges();
+  }
+
+  private drawPreview(landmarks: LandmarkLike[] | null): void {
+    for (const canvas of this.previewCanvases) {
+      this.drawPreviewToCanvas(canvas, landmarks);
+    }
   }
 
   dispose(): void {

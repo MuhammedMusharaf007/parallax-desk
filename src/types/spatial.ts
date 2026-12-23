@@ -71,14 +71,26 @@ export interface NoteItem {
 }
 
 export interface GazeCalibrationMatrix {
-  /** Affine mapping: screenX = ax*gx + bx*gy + cx */
+  /** Affine mapping (in standardized space when scaleX/scaleY are set): screenX = ax*zx + bx*zy + cx (+ quadratic) */
   ax: number;
   bx: number;
   cx: number;
-  /** Affine mapping: screenY = ay*gx + by*gy + cy */
+  /** Affine mapping: screenY = ay*zx + by*zy + cy (+ quadratic) */
   ay: number;
   by: number;
   cy: number;
+  /** Optional quadratic polynomial terms for zx^2, zy^2, zx*zy */
+  dxx?: number;
+  dyy?: number;
+  dxy?: number;
+  exx?: number;
+  eyy?: number;
+  exy?: number;
+  /** Optional standardization parameters used during ridge polynomial fitting */
+  meanX?: number;
+  meanY?: number;
+  scaleX?: number;
+  scaleY?: number;
   residual: number;
   samplesCount: number;
   calibratedAt: number;
@@ -94,6 +106,7 @@ export interface CalibrationConfig {
   depthSensitivity: number;
   irisParallaxStrength: number;
   gazeCalibration: GazeCalibrationMatrix | null;
+  irisCalibration: GazeCalibrationMatrix | null;
 }
 
 export interface TrackingState {
@@ -107,8 +120,12 @@ export interface TrackingState {
   gaze: Vec2;
   /** Pure iris + eye-look blendshape gaze in [-1, 1], independent of head angle. */
   irisGaze: Vec2;
-  /** Uncalibrated raw gaze vector before affine calibration. */
+  /** Uncalibrated raw iris + blendshape signal before neutral offset or calibration. */
+  rawIrisGaze: Vec2;
+  /** Uncalibrated raw gaze vector before affine/polynomial calibration. */
   rawGaze: Vec2;
+  /** Monotonic sequence counter incremented on each processed camera frame with a valid face. */
+  cameraFrameSeq: number;
   /** Estimated head yaw in radians (+looking right). */
   yaw: number;
   /** Estimated head pitch in radians (+looking up). */
@@ -175,4 +192,5 @@ export const DEFAULT_CALIBRATION: CalibrationConfig = {
   depthSensitivity: 1.0,
   irisParallaxStrength: 0.55,
   gazeCalibration: null,
+  irisCalibration: null,
 };

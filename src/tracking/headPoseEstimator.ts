@@ -162,44 +162,85 @@ function irisOffsetInRigidCornerFrame(
   const rawV = (relX * vx + relY * vy) / width;
 
   return {
-    x: clamp(rawU * 4.2, -1, 1),
-    y: clamp(rawV * 5.6, -1, 1),
+    x: clamp(rawU * 4.2, -2.5, 2.5),
+    y: clamp(rawV * 5.6, -2.5, 2.5),
   };
 }
 
 /**
- * Solves 3x3 linear system A * x = b via Gaussian elimination with partial pivoting.
+ * Solves an n x n linear system A * x = b via Gaussian elimination with partial pivoting.
  */
-function solve3x3(A: number[][], b: number[]): number[] | null {
+function solveLinearSystem(A: number[][], b: number[]): number[] | null {
+  const n = b.length;
   const M = A.map((row, i) => [...row, b[i]]);
-  for (let col = 0; col < 3; col += 1) {
+  for (let col = 0; col < n; col += 1) {
     let pivotRow = col;
-    for (let r = col + 1; r < 3; r += 1) {
+    for (let r = col + 1; r < n; r += 1) {
       if (Math.abs(M[r][col]) > Math.abs(M[pivotRow][col])) {
         pivotRow = r;
       }
     }
-    if (Math.abs(M[pivotRow][col]) < 1e-8) return null;
+    if (Math.abs(M[pivotRow][col]) < 1e-9) return null;
     if (pivotRow !== col) {
       const tmp = M[col];
       M[col] = M[pivotRow];
       M[pivotRow] = tmp;
     }
     const pivot = M[col][col];
-    for (let c = col; c <= 3; c += 1) M[col][c] /= pivot;
-    for (let r = 0; r < 3; r += 1) {
+    for (let c = col; c <= n; c += 1) M[col][c] /= pivot;
+    for (let r = 0; r < n; r += 1) {
       if (r === col) continue;
       const factor = M[r][col];
-      for (let c = col; c <= 3; c += 1) {
+      for (let c = col; c <= n; c += 1) {
         M[r][c] -= factor * M[col][c];
       }
     }
   }
-  return [M[0][3], M[1][3], M[2][3]];
+  return M.map((row) => row[n]);
+}
+
+function trimmedMeanAxis(values: number[], trimFraction: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const n = sorted.length;
+  const trim = n >= 5 ? Math.floor(n * trimFraction) : 0;
+  const start = trim;
+  const end = n - trim;
+  let sum = 0;
+  for (let i = start; i < end; i += 1) sum += sorted[i];
+  return sum / Math.max(1, end - start);
 }
 
 /**
- * Fits an affine gaze-to-screen calibration transform using ridge-regularized least squares.
+ * Per-axis trimmed mean to reject blink/jitter outliers during multi-frame gaze capture.
+ */
+export function computeTrimmedMeanVec2(points: Vec2[], trimFraction = 0.2): Vec2 | null {
+  const valid = points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (valid.length === 0) return null;
+  return {
+    x: trimmedMeanAxis(valid.map((p) => p.x), trimFraction),
+    y: trimmedMeanAxis(valid.map((p) => p.y), trimFraction),
+  };
+}
+
+/**
+ * Per-axis trimmed mean for 3D eye position capture.
+ */
+export function computeTrimmedMeanVec3(points: Vec3[], trimFraction = 0.2): Vec3 | null {
+  const valid = points.filter(
+    (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)
+  );
+  if (valid.length === 0) return null;
+  return {
+    x: trimmedMeanAxis(valid.map((p) => p.x), trimFraction),
+    y: trimmedMeanAxis(valid.map((p) => p.y), trimFraction),
+    z: trimmedMeanAxis(valid.map((p) => p.z), trimFraction),
+  };
+}
+
+/**
+ * Fits a standardized ridge-regularized gaze-to-screen transform.
+ * Uses a 6-term quadratic polynomial when >= 7 samples are available (9-point wizard)
+ * and a 3-term affine model for 3-6 samples.
  */
 export function fitGazeCalibration(
   samples: GazeCalibrationSample[],
@@ -207,19 +248,51 @@ export function fitGazeCalibration(
 ): GazeCalibrationMatrix | null {
   if (samples.length < 3) return null;
 
-  // Build normal equations (X^T X + λI) w = X^T y where row = [gx, gy, 1]
-  const xtx = [
-    [ridgeLambda, 0, 0],
-    [0, ridgeLambda, 0],
-    [0, 0, ridgeLambda * 0.05],
-  ];
-  const xtyX = [0, 0, 0];
-  const xtyY = [0, 0, 0];
+  const n = samples.length;
+  let sumX = 0;
+  let sumY = 0;
+  for (const s of samples) {
+    if (!Number.isFinite(s.rawGaze.x) || !Number.isFinite(s.rawGaze.y)) return null;
+    if (!Number.isFinite(s.targetScreenNorm.x) || !Number.isFinite(s.targetScreenNorm.y)) return null;
+    sumX += s.rawGaze.x;
+    sumY += s.rawGaze.y;
+  }
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+
+  let varX = 0;
+  let varY = 0;
+  for (const s of samples) {
+    varX += (s.rawGaze.x - meanX) ** 2;
+    varY += (s.rawGaze.y - meanY) ** 2;
+  }
+  const stdX = Math.sqrt(varX / n);
+  const stdY = Math.sqrt(varY / n);
+
+  // Degeneracy guard: prevent fitting noise when eyes/camera did not move
+  if (!Number.isFinite(stdX) || !Number.isFinite(stdY) || stdX < 0.008 || stdY < 0.008) {
+    return null;
+  }
+
+  const useQuadratic = n >= 7;
+  const dims = useQuadratic ? 6 : 3;
+  const quadLambda = ridgeLambda * 20;
+  const diagRidge = useQuadratic
+    ? [ridgeLambda, ridgeLambda, ridgeLambda * 0.05, quadLambda, quadLambda, quadLambda]
+    : [ridgeLambda, ridgeLambda, ridgeLambda * 0.05];
+
+  const xtx: number[][] = Array.from({ length: dims }, (_, i) =>
+    Array.from({ length: dims }, (_, j) => (i === j ? diagRidge[i] : 0))
+  );
+  const xtyX: number[] = Array(dims).fill(0);
+  const xtyY: number[] = Array(dims).fill(0);
 
   for (const s of samples) {
-    const row = [s.rawGaze.x, s.rawGaze.y, 1];
-    for (let i = 0; i < 3; i += 1) {
-      for (let j = 0; j < 3; j += 1) {
+    const zx = (s.rawGaze.x - meanX) / stdX;
+    const zy = (s.rawGaze.y - meanY) / stdY;
+    const row = useQuadratic ? [zx, zy, 1, zx * zx, zy * zy, zx * zy] : [zx, zy, 1];
+    for (let i = 0; i < dims; i += 1) {
+      for (let j = 0; j < dims; j += 1) {
         xtx[i][j] += row[i] * row[j];
       }
       xtyX[i] += row[i] * s.targetScreenNorm.x;
@@ -227,28 +300,60 @@ export function fitGazeCalibration(
     }
   }
 
-  const wx = solve3x3(xtx, xtyX);
-  const wy = solve3x3(xtx, xtyY);
+  const wx = solveLinearSystem(xtx, xtyX);
+  const wy = solveLinearSystem(xtx, xtyY);
   if (!wx || !wy) return null;
+  if (!wx.every(Number.isFinite) || !wy.every(Number.isFinite)) return null;
 
-  let sqErr = 0;
-  for (const s of samples) {
-    const px = wx[0] * s.rawGaze.x + wx[1] * s.rawGaze.y + wx[2];
-    const py = wy[0] * s.rawGaze.x + wy[1] * s.rawGaze.y + wy[2];
-    sqErr += (px - s.targetScreenNorm.x) ** 2 + (py - s.targetScreenNorm.y) ** 2;
-  }
-
-  return {
+  const matrix: GazeCalibrationMatrix = {
     ax: wx[0],
     bx: wx[1],
     cx: wx[2],
     ay: wy[0],
     by: wy[1],
     cy: wy[2],
-    residual: Math.sqrt(sqErr / samples.length),
-    samplesCount: samples.length,
+    ...(useQuadratic
+      ? {
+          dxx: wx[3],
+          dyy: wx[4],
+          dxy: wx[5],
+          exx: wy[3],
+          eyy: wy[4],
+          exy: wy[5],
+        }
+      : {}),
+    meanX,
+    meanY,
+    scaleX: stdX,
+    scaleY: stdY,
+    residual: 0,
+    samplesCount: n,
     calibratedAt: Date.now(),
   };
+
+  let sqErr = 0;
+  for (const s of samples) {
+    const zx = clamp((s.rawGaze.x - meanX) / stdX, -3.2, 3.2);
+    const zy = clamp((s.rawGaze.y - meanY) / stdY, -3.2, 3.2);
+    const px =
+      matrix.ax * zx +
+      matrix.bx * zy +
+      matrix.cx +
+      (matrix.dxx ?? 0) * zx * zx +
+      (matrix.dyy ?? 0) * zy * zy +
+      (matrix.dxy ?? 0) * zx * zy;
+    const py =
+      matrix.ay * zx +
+      matrix.by * zy +
+      matrix.cy +
+      (matrix.exx ?? 0) * zx * zx +
+      (matrix.eyy ?? 0) * zy * zy +
+      (matrix.exy ?? 0) * zx * zy;
+    sqErr += (px - s.targetScreenNorm.x) ** 2 + (py - s.targetScreenNorm.y) ** 2;
+  }
+  matrix.residual = Math.sqrt(sqErr / n);
+
+  return matrix;
 }
 
 export function applyGazeCalibration(rawGaze: Vec2, calibration: GazeCalibrationMatrix | null): Vec2 {
@@ -258,9 +363,28 @@ export function applyGazeCalibration(rawGaze: Vec2, calibration: GazeCalibration
       y: clamp(rawGaze.y, -1, 1),
     };
   }
+  const scaleX = calibration.scaleX && calibration.scaleX > 1e-6 ? calibration.scaleX : 1;
+  const scaleY = calibration.scaleY && calibration.scaleY > 1e-6 ? calibration.scaleY : 1;
+  // Soft-clamp standardized input to avoid quadratic fold-back when looking off-screen
+  const zx = clamp((rawGaze.x - (calibration.meanX ?? 0)) / scaleX, -3.2, 3.2);
+  const zy = clamp((rawGaze.y - (calibration.meanY ?? 0)) / scaleY, -3.2, 3.2);
+  const x =
+    calibration.ax * zx +
+    calibration.bx * zy +
+    calibration.cx +
+    (calibration.dxx ?? 0) * zx * zx +
+    (calibration.dyy ?? 0) * zy * zy +
+    (calibration.dxy ?? 0) * zx * zy;
+  const y =
+    calibration.ay * zx +
+    calibration.by * zy +
+    calibration.cy +
+    (calibration.exx ?? 0) * zx * zx +
+    (calibration.eyy ?? 0) * zy * zy +
+    (calibration.exy ?? 0) * zx * zy;
   return {
-    x: clamp(calibration.ax * rawGaze.x + calibration.bx * rawGaze.y + calibration.cx, -1, 1),
-    y: clamp(calibration.ay * rawGaze.x + calibration.by * rawGaze.y + calibration.cy, -1, 1),
+    x: clamp(x, -1, 1),
+    y: clamp(y, -1, 1),
   };
 }
 
@@ -377,17 +501,12 @@ export function estimateHeadAndGaze(
 
   const neutralIris = calibration.neutralIrisOffset ?? { x: 0, y: 0 };
   let rawIrisGaze: Vec2;
-  let irisGaze: Vec2;
   let rawGaze: Vec2;
 
   if (isBlinking && options?.previousGaze) {
     rawIrisGaze = options.previousIrisGaze
       ? { x: options.previousIrisGaze.x, y: options.previousIrisGaze.y }
       : { x: options.previousGaze.x, y: options.previousGaze.y };
-    irisGaze = {
-      x: clamp(rawIrisGaze.x - neutralIris.x, -1, 1),
-      y: clamp(rawIrisGaze.y - neutralIris.y, -1, 1),
-    };
     rawGaze = { x: options.previousGaze.x, y: options.previousGaze.y };
   } else {
     // 1. Roll-invariant rigid eye-corner iris offset (+X screen right, +Y screen down)
@@ -407,8 +526,8 @@ export function estimateHeadAndGaze(
       irisCount += 1;
     }
     if (irisCount > 0) {
-      irisX = clamp(irisX / irisCount, -1, 1);
-      irisY = clamp(irisY / irisCount, -1, 1);
+      irisX = clamp(irisX / irisCount, -2.5, 2.5);
+      irisY = clamp(irisY / irisCount, -2.5, 2.5);
     }
 
     // 2. ARKit blendshape gaze cue
@@ -427,37 +546,44 @@ export function estimateHeadAndGaze(
       const lookDownR = getBlendshape(blendshapes, 'eyeLookDownRight');
       const lookDownL = getBlendshape(blendshapes, 'eyeLookDownLeft');
 
-      bsX = clamp((lookOutR + lookInL - (lookOutL + lookInR)) * 1.15, -1, 1);
-      bsY = clamp((lookDownL + lookDownR - (lookUpL + lookUpR)) * 1.15, -1, 1);
+      bsX = clamp((lookOutR + lookInL - (lookOutL + lookInR)) * 1.15, -2.5, 2.5);
+      bsY = clamp((lookDownL + lookDownR - (lookUpL + lookUpR)) * 1.15, -2.5, 2.5);
       hasBs = true;
     }
 
-    // Pure iris + eye-look signal (independent of head yaw/pitch)
+    // Pure iris + eye-look signal (independent of head yaw/pitch and mutable neutralIrisOffset)
     rawIrisGaze = hasBs
       ? {
-          x: clamp(irisX * 0.58 + bsX * 0.52, -1, 1),
-          y: clamp(irisY * 0.48 + bsY * 0.62, -1, 1),
+          x: clamp(irisX * 0.58 + bsX * 0.52, -2.5, 2.5),
+          y: clamp(irisY * 0.48 + bsY * 0.62, -2.5, 2.5),
         }
       : {
           x: irisX,
           y: irisY,
         };
 
-    irisGaze = {
-      x: clamp(rawIrisGaze.x - neutralIris.x, -1, 1),
-      y: clamp(rawIrisGaze.y - neutralIris.y, -1, 1),
-    };
-
-    // 3. Combined gaze: iris-primary with subtle sign-aligned head orientation assist
-    const headX = clamp(euler.yaw * 1.15, -1, 1);
-    const headY = clamp(-euler.pitch * 1.25, -1, 1);
+    // 3. Combined raw gaze from unshifted rawIrisGaze + subtle sign-aligned head orientation assist
+    const headX = clamp(euler.yaw * 1.15, -1.5, 1.5);
+    const headY = clamp(-euler.pitch * 1.25, -1.5, 1.5);
     rawGaze = {
-      x: clamp(irisGaze.x * 0.84 + headX * 0.22, -1, 1),
-      y: clamp(irisGaze.y * 0.84 + headY * 0.2, -1, 1),
+      x: clamp(rawIrisGaze.x * 0.85 + headX * 0.18, -2.5, 2.5),
+      y: clamp(rawIrisGaze.y * 0.85 + headY * 0.18, -2.5, 2.5),
     };
   }
 
-  const gaze = applyGazeCalibration(rawGaze, calibration.gazeCalibration);
+  const irisGaze: Vec2 = calibration.irisCalibration
+    ? applyGazeCalibration(rawIrisGaze, calibration.irisCalibration)
+    : {
+        x: clamp(rawIrisGaze.x - neutralIris.x, -1, 1),
+        y: clamp(rawIrisGaze.y - neutralIris.y, -1, 1),
+      };
+
+  const gaze: Vec2 = calibration.gazeCalibration
+    ? applyGazeCalibration(rawGaze, calibration.gazeCalibration)
+    : {
+        x: clamp(irisGaze.x * 0.85 + clamp(euler.yaw * 1.15, -1, 1) * 0.18, -1, 1),
+        y: clamp(irisGaze.y * 0.85 + clamp(-euler.pitch * 1.25, -1, 1) * 0.18, -1, 1),
+      };
 
   return {
     eye: { x: centeredX, y: centeredY, z: centeredZ },

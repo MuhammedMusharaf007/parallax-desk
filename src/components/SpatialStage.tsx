@@ -48,6 +48,7 @@ export function SpatialStage() {
     gazeDwellEnabled,
     showGazeReticle,
     calibrationOpen,
+    gazeWizardOpen,
     isMobile,
     mobileActiveWindowId,
     setMobileActiveWindowId,
@@ -69,7 +70,7 @@ export function SpatialStage() {
     sinceMs: 0,
     triggered: false,
   });
-  const flagsRef = useRef({ gazeDwellEnabled, showGazeReticle, calibrationOpen });
+  const flagsRef = useRef({ gazeDwellEnabled, showGazeReticle, calibrationOpen, gazeWizardOpen });
 
   useEffect(() => {
     windowsRef.current = windows;
@@ -88,8 +89,8 @@ export function SpatialStage() {
   }, [isMobile, mobileActiveWindowId, mobileDepthZ]);
 
   useEffect(() => {
-    flagsRef.current = { gazeDwellEnabled, showGazeReticle, calibrationOpen };
-  }, [gazeDwellEnabled, showGazeReticle, calibrationOpen]);
+    flagsRef.current = { gazeDwellEnabled, showGazeReticle, calibrationOpen, gazeWizardOpen };
+  }, [gazeDwellEnabled, showGazeReticle, calibrationOpen, gazeWizardOpen]);
 
   const registerEl = useCallback((id: WindowId, el: HTMLDivElement | null) => {
     if (el) {
@@ -169,6 +170,7 @@ export function SpatialStage() {
           if (
             flagsRef.current.gazeDwellEnabled &&
             !flagsRef.current.calibrationOpen &&
+            !flagsRef.current.gazeWizardOpen &&
             state.mode === 'camera' &&
             state.faceDetected &&
             hitId
@@ -221,6 +223,7 @@ export function SpatialStage() {
           const shouldShow =
             flagsRef.current.showGazeReticle &&
             !flagsRef.current.calibrationOpen &&
+            !flagsRef.current.gazeWizardOpen &&
             (state.mode === 'demo' || (state.mode === 'camera' && state.faceDetected));
           reticle.style.opacity = shouldShow ? '1' : '0';
           reticle.style.transform = `translate3d(${state.gazeScreenPx.x.toFixed(1)}px, ${state.gazeScreenPx.y.toFixed(1)}px, 0)`;

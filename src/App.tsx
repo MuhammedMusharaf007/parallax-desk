@@ -1,4 +1,5 @@
 import { CalibrationModal } from './components/CalibrationModal';
+import { EyeCalibrationWizard } from './components/EyeCalibrationWizard';
 import { SpatialStage } from './components/SpatialStage';
 import { TopHudBar } from './components/TopHudBar';
 import { SpatialChamber } from './scene/SpatialChamber';
@@ -21,6 +22,7 @@ function DesktopShell() {
       <SpatialStage />
       <TopHudBar />
       <CalibrationModal />
+      <EyeCalibrationWizard />
       {toast && (
         <div
           className={`desktop-toast ${toast.tone === 'success' ? 'is-success' : toast.tone === 'warn' ? 'is-warn' : ''}`}

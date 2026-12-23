@@ -330,6 +330,7 @@ interface PersistedDesktopState {
   gazeDwellEnabled: boolean;
   showGazeReticle: boolean;
   showCameraVideo: boolean;
+  calibrationOnboardingDone?: boolean;
 }
 
 function loadPersisted(): Partial<PersistedDesktopState> {
@@ -383,6 +384,9 @@ interface DesktopContextValue {
   setShowCameraVideo: (val: boolean) => void;
   calibrationOpen: boolean;
   setCalibrationOpen: (open: boolean) => void;
+  gazeWizardOpen: boolean;
+  openGazeWizard: () => void;
+  dismissGazeWizard: () => void;
   systemTelemetry: SystemTelemetry;
   toast: DesktopToast | null;
   notify: (message: string, tone?: DesktopToast['tone']) => void;
@@ -446,8 +450,15 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
       irisParallaxStrength:
         persisted.calibration?.irisParallaxStrength ?? DEFAULT_CALIBRATION.irisParallaxStrength,
       gazeCalibration: persisted.calibration?.gazeCalibration ?? null,
+      irisCalibration: persisted.calibration?.irisCalibration ?? null,
     };
   });
+  const initialOnboardingDone = Boolean(
+    persisted.calibrationOnboardingDone || persisted.calibration?.gazeCalibration
+  );
+  const [calibrationOnboardingDone, setCalibrationOnboardingDone] =
+    useState<boolean>(initialOnboardingDone);
+  const [gazeWizardOpen, setGazeWizardOpen] = useState<boolean>(!initialOnboardingDone);
   const [trackingMode, setTrackingModeState] = useState<TrackingMode>('mouse');
   const [gazeDwellEnabled, setGazeDwellEnabled] = useState<boolean>(
     persisted.gazeDwellEnabled ?? true
@@ -531,6 +542,7 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
         gazeDwellEnabled,
         showGazeReticle,
         showCameraVideo,
+        calibrationOnboardingDone,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -547,6 +559,7 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
     gazeDwellEnabled,
     showGazeReticle,
     showCameraVideo,
+    calibrationOnboardingDone,
   ]);
 
   // Initialize FaceTrackerService lifecycle
@@ -631,7 +644,17 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
     notify('View recentered to neutral position', 'success');
   }, [tracker, notify]);
 
-  // Keyboard shortcuts: Space to recenter (when not typing), Escape to close calibration
+  const openGazeWizard = useCallback(() => {
+    setCalibrationOpen(false);
+    setGazeWizardOpen(true);
+  }, []);
+
+  const dismissGazeWizard = useCallback(() => {
+    setGazeWizardOpen(false);
+    setCalibrationOnboardingDone(true);
+  }, []);
+
+  // Keyboard shortcuts: Space to recenter (when not typing or calibrating), Escape to close calibration modal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -641,18 +664,18 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
           target.tagName === 'TEXTAREA' ||
           target.isContentEditable);
 
-      if (e.code === 'Escape' && calibrationOpen) {
+      if (e.code === 'Escape' && calibrationOpen && !gazeWizardOpen) {
         setCalibrationOpen(false);
         return;
       }
-      if (e.code === 'Space' && !isEditing && !calibrationOpen && !e.repeat) {
+      if (e.code === 'Space' && !isEditing && !calibrationOpen && !gazeWizardOpen && !e.repeat) {
         e.preventDefault();
         recenter();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [calibrationOpen, recenter]);
+  }, [calibrationOpen, gazeWizardOpen, recenter]);
 
   const setTheme = useCallback((next: ThemeId) => {
     setThemeState(next);
@@ -882,6 +905,9 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
     setShowCameraVideo,
     calibrationOpen,
     setCalibrationOpen,
+    gazeWizardOpen,
+    openGazeWizard,
+    dismissGazeWizard,
     systemTelemetry,
     toast,
     notify,

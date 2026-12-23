@@ -25,7 +25,7 @@ export function TrackingWidget() {
     const canvas = canvasRef.current;
     tracker.attachPreviewCanvas(canvas);
     return () => {
-      tracker.attachPreviewCanvas(null);
+      tracker.detachPreviewCanvas(canvas);
     };
   }, [tracker]);
 

@@ -26,6 +26,7 @@ import {
 import { DEFAULT_WINDOWS_SHORTCUTS } from './defaultShortcuts';
 
 const STORAGE_KEY = 'parallaxdesk.state.v1';
+const CALIBRATION_ONBOARDING_VERSION = 2;
 
 const DEFAULT_NOTES: NoteItem[] = [
   {
@@ -36,7 +37,7 @@ const DEFAULT_NOTES: NoteItem[] = [
     checklist: [
       { id: 'c1', text: 'Try Demo Orbit or move your mouse', done: true },
       { id: 'c2', text: 'Enable Camera for live face tracking', done: false },
-      { id: 'c3', text: 'Run 5-point eye-gaze calibration', done: false },
+      { id: 'c3', text: 'Run 9-point eye-gaze calibration', done: false },
       { id: 'c4', text: 'Pin favorite Windows apps to the 3D dock', done: false },
     ],
     updatedAt: Date.now(),
@@ -331,6 +332,7 @@ interface PersistedDesktopState {
   showGazeReticle: boolean;
   showCameraVideo: boolean;
   calibrationOnboardingDone?: boolean;
+  calibrationOnboardingVersion?: number;
 }
 
 function loadPersisted(): Partial<PersistedDesktopState> {
@@ -454,7 +456,8 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
     };
   });
   const initialOnboardingDone = Boolean(
-    persisted.calibrationOnboardingDone || persisted.calibration?.gazeCalibration
+    (persisted.calibrationOnboardingVersion ?? 0) >= CALIBRATION_ONBOARDING_VERSION ||
+      persisted.calibration?.gazeCalibration?.multiFeature
   );
   const [calibrationOnboardingDone, setCalibrationOnboardingDone] =
     useState<boolean>(initialOnboardingDone);
@@ -543,6 +546,9 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
         showGazeReticle,
         showCameraVideo,
         calibrationOnboardingDone,
+        calibrationOnboardingVersion: calibrationOnboardingDone
+          ? CALIBRATION_ONBOARDING_VERSION
+          : (persisted.calibrationOnboardingVersion ?? 0),
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -560,6 +566,7 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
     showGazeReticle,
     showCameraVideo,
     calibrationOnboardingDone,
+    persisted.calibrationOnboardingVersion,
   ]);
 
   // Initialize FaceTrackerService lifecycle

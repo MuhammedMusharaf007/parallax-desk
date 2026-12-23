@@ -3,12 +3,15 @@ import test from 'node:test';
 import { DEFAULT_CALIBRATION } from '../types/spatial.ts';
 import {
   applyGazeCalibration,
+  applyMultiFeatureGazeCalibration,
   computeTrimmedMeanVec2,
   computeTrimmedMeanVec3,
   estimateHeadAndGaze,
   extractHeadEulerFromMatrix,
   fitGazeCalibration,
+  fitMultiFeatureGazeCalibration,
   type LandmarkLike,
+  type MultiFeatureCalibrationSample,
 } from './headPoseEstimator.ts';
 
 function buildSyntheticFace(
@@ -365,4 +368,154 @@ test('extreme off-screen raw inputs stay bounded within [-1, 1] without NaN or f
     assert.ok(out.x >= -1 && out.x <= 1);
     assert.ok(out.y >= -1 && out.y <= 1);
   }
+});
+
+const GRID_9 = [
+  { x: 0, y: 0 },
+  { x: -0.8, y: -0.78 },
+  { x: 0, y: -0.78 },
+  { x: 0.8, y: -0.78 },
+  { x: 0.8, y: 0 },
+  { x: 0.8, y: 0.78 },
+  { x: 0, y: 0.78 },
+  { x: -0.8, y: 0.78 },
+  { x: -0.8, y: 0 },
+];
+
+test('multi-feature LOOCV ridge maps phone vertical gaze from bsY and lidY when irisY is flat', () => {
+  const samples: MultiFeatureCalibrationSample[] = GRID_9.map((t, i) => ({
+    targetScreenNorm: t,
+    features: {
+      irisX: t.x * 0.32 + 0.04,
+      irisY: 0.12 + ((i % 3) - 1) * 0.002, // essentially flat / noisy landmark Y
+      bsX: t.x * 0.45 - 0.02,
+      bsY: t.y * 0.55 + 0.22,
+      lidY: t.y * 0.28 - 0.48,
+      yaw: 0,
+      pitch: 0,
+    },
+  }));
+
+  const model = fitMultiFeatureGazeCalibration(samples);
+  assert.ok(model && model.multiFeature);
+  assert.ok((model.loocvErrorY ?? 1) < 0.05, `Expected loocvErrorY < 0.05, got ${model.loocvErrorY}`);
+  assert.ok((model.r2Y ?? 0) > 0.95, `Expected r2Y > 0.95, got ${model.r2Y}`);
+  for (const s of samples) {
+    const out = applyMultiFeatureGazeCalibration(s.features, model);
+    assert.ok(out);
+    assert.ok(Math.abs(out.x - s.targetScreenNorm.x) < 0.05);
+    assert.ok(Math.abs(out.y - s.targetScreenNorm.y) < 0.05);
+  }
+});
+
+test('multi-feature calibration adapts to inverted bsX sign from mirrored camera stream', () => {
+  const samples: MultiFeatureCalibrationSample[] = GRID_9.map((t) => ({
+    targetScreenNorm: t,
+    features: {
+      irisX: t.x * 0.02,
+      irisY: t.y * 0.22,
+      bsX: -t.x * 0.65, // completely inverted blendshape X sign
+      bsY: t.y * 0.48,
+      lidY: t.y * 0.2,
+      yaw: 0,
+      pitch: 0,
+    },
+  }));
+
+  const model = fitMultiFeatureGazeCalibration(samples);
+  assert.ok(model);
+  assert.ok((model.r2X ?? 0) > 0.95, `Expected r2X > 0.95, got ${model.r2X}`);
+  for (const s of samples) {
+    const out = applyMultiFeatureGazeCalibration(s.features, model);
+    assert.ok(out);
+    assert.ok(Math.abs(out.x - s.targetScreenNorm.x) < 0.05, `Expected X=${s.targetScreenNorm.x}, got ${out.x}`);
+  }
+});
+
+test('multi-feature calibration works cleanly when blendshapes are absent (zeros)', () => {
+  const samples: MultiFeatureCalibrationSample[] = GRID_9.map((t) => ({
+    targetScreenNorm: t,
+    features: {
+      irisX: t.x * 0.42 + 0.03,
+      irisY: t.y * 0.28 + 0.06,
+      bsX: 0,
+      bsY: 0,
+      lidY: t.y * 0.16 - 0.5,
+      yaw: 0,
+      pitch: 0,
+    },
+  }));
+
+  const model = fitMultiFeatureGazeCalibration(samples);
+  assert.ok(model && model.multiFeature);
+  assert.ok(model.multiFeature.weightsX.every(Number.isFinite));
+  assert.ok(model.multiFeature.weightsY.every(Number.isFinite));
+  assert.ok((model.loocvErrorX ?? 1) < 0.05);
+  assert.ok((model.loocvErrorY ?? 1) < 0.05);
+  const sample = samples[5];
+  const out = applyMultiFeatureGazeCalibration(sample.features, model);
+  assert.ok(out);
+  assert.ok(Math.abs(out.x - sample.targetScreenNorm.x) < 0.05);
+  assert.ok(Math.abs(out.y - sample.targetScreenNorm.y) < 0.05);
+});
+
+test('multi-feature calibration rejects flat features and reports low R2 on noise', () => {
+  const flat: MultiFeatureCalibrationSample[] = GRID_9.map((t) => ({
+    targetScreenNorm: t,
+    features: { irisX: 0.1, irisY: 0.2, bsX: 0, bsY: 0, lidY: -0.4, yaw: 0, pitch: 0 },
+  }));
+  assert.equal(fitMultiFeatureGazeCalibration(flat), null);
+
+  // Deterministic pseudo-random uncorrelated noise
+  const noiseVals = [0.31, -0.42, 0.18, 0.55, -0.19, -0.61, 0.47, 0.06, -0.35];
+  const noisy: MultiFeatureCalibrationSample[] = GRID_9.map((t, i) => ({
+    targetScreenNorm: t,
+    features: {
+      irisX: noiseVals[(i * 3) % 9],
+      irisY: noiseVals[(i * 5 + 1) % 9],
+      bsX: noiseVals[(i * 7 + 2) % 9],
+      bsY: noiseVals[(i * 2 + 4) % 9],
+      lidY: noiseVals[(i * 4 + 3) % 9],
+      yaw: 0,
+      pitch: 0,
+    },
+  }));
+  const noiseModel = fitMultiFeatureGazeCalibration(noisy);
+  assert.ok(noiseModel);
+  assert.ok((noiseModel.r2X ?? 1) < 0.25, `Expected low r2X on noise, got ${noiseModel.r2X}`);
+  assert.ok((noiseModel.r2Y ?? 1) < 0.25, `Expected low r2Y on noise, got ${noiseModel.r2Y}`);
+});
+
+test('estimateHeadAndGaze outputs synchronized gaze and irisGaze when multiFeature model is active', () => {
+  const samples: MultiFeatureCalibrationSample[] = GRID_9.map((t) => {
+    const shiftX = -t.x * 0.7;
+    const shiftY = t.y * 0.6;
+    const est = estimateHeadAndGaze(
+      buildSyntheticFace(0, 0, 1.0, shiftX, shiftY, t.y * 0.25),
+      640,
+      480,
+      DEFAULT_CALIBRATION
+    );
+    assert.ok(est);
+    return { features: est.gazeFeatures, targetScreenNorm: t };
+  });
+
+  const model = fitMultiFeatureGazeCalibration(samples);
+  assert.ok(model && model.multiFeature);
+
+  const testTarget = { x: 0.8, y: -0.78 };
+  const live = estimateHeadAndGaze(
+    buildSyntheticFace(0, 0, 1.0, -testTarget.x * 0.7, testTarget.y * 0.6, testTarget.y * 0.25),
+    640,
+    480,
+    {
+      ...DEFAULT_CALIBRATION,
+      gazeCalibration: model,
+    }
+  );
+  assert.ok(live);
+  assert.equal(live.gaze.x, live.irisGaze.x);
+  assert.equal(live.gaze.y, live.irisGaze.y);
+  assert.ok(Math.abs(live.gaze.x - testTarget.x) < 0.08, `Expected X=${testTarget.x}, got ${live.gaze.x}`);
+  assert.ok(Math.abs(live.gaze.y - testTarget.y) < 0.08, `Expected Y=${testTarget.y}, got ${live.gaze.y}`);
 });

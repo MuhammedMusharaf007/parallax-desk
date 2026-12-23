@@ -70,6 +70,29 @@ export interface NoteItem {
   updatedAt: number;
 }
 
+export interface GazeFeatureVector {
+  irisX: number;
+  irisY: number;
+  bsX: number;
+  bsY: number;
+  lidY: number;
+  yaw: number;
+  pitch: number;
+}
+
+export interface MultiFeatureGazeModel {
+  /** Standardized linear weights for screen X: [irisX, bsX, irisY, intercept] */
+  weightsX: number[];
+  meansX: number[];
+  scalesX: number[];
+  lambdaX: number;
+  /** Standardized linear weights for screen Y: [irisY, bsY, lidY, irisX, intercept] */
+  weightsY: number[];
+  meansY: number[];
+  scalesY: number[];
+  lambdaY: number;
+}
+
 export interface GazeCalibrationMatrix {
   /** Affine mapping (in standardized space when scaleX/scaleY are set): screenX = ax*zx + bx*zy + cx (+ quadratic) */
   ax: number;
@@ -91,6 +114,12 @@ export interface GazeCalibrationMatrix {
   meanY?: number;
   scaleX?: number;
   scaleY?: number;
+  /** Optional multi-feature LOOCV ridge model (v2 calibration) */
+  multiFeature?: MultiFeatureGazeModel;
+  loocvErrorX?: number;
+  loocvErrorY?: number;
+  r2X?: number;
+  r2Y?: number;
   residual: number;
   samplesCount: number;
   calibratedAt: number;
@@ -124,6 +153,8 @@ export interface TrackingState {
   rawIrisGaze: Vec2;
   /** Uncalibrated raw gaze vector before affine/polynomial calibration. */
   rawGaze: Vec2;
+  /** Uncalibrated multi-feature eye signal vector for LOOCV ridge calibration. */
+  gazeFeatures: GazeFeatureVector;
   /** Monotonic sequence counter incremented on each processed camera frame with a valid face. */
   cameraFrameSeq: number;
   /** Estimated head yaw in radians (+looking right). */

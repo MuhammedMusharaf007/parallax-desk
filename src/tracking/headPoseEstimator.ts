@@ -2,6 +2,8 @@ import {
   isPhonePreset,
   type CalibrationConfig,
   type GazeCalibrationMatrix,
+  type GazeFeatureVector,
+  type MultiFeatureGazeModel,
   type ScreenSizePresetId,
   type Vec2,
   type Vec3,
@@ -30,6 +32,7 @@ export interface HeadPoseEstimate {
   irisGaze: Vec2;
   rawIrisGaze: Vec2;
   rawGaze: Vec2;
+  gazeFeatures: GazeFeatureVector;
   yaw: number;
   pitch: number;
   roll: number;
@@ -40,6 +43,11 @@ export interface HeadPoseEstimate {
 
 export interface GazeCalibrationSample {
   rawGaze: Vec2;
+  targetScreenNorm: Vec2; // x, y in [-1, 1] (+Y down)
+}
+
+export interface MultiFeatureCalibrationSample {
+  features: GazeFeatureVector;
   targetScreenNorm: Vec2; // x, y in [-1, 1] (+Y down)
 }
 
@@ -168,6 +176,90 @@ function irisOffsetInRigidCornerFrame(
 }
 
 /**
+ * Computes a stabilized 5-point iris centroid from MediaPipe center + 4 limbus ring points.
+ * Falls back cleanly to centerIdx when ring points are absent or uninitialized (>0.05 away).
+ */
+function computeIrisCentroid(
+  landmarks: LandmarkLike[],
+  centerIdx: number,
+  ringIndices: readonly number[],
+  cornerA: LandmarkLike | null,
+  cornerB: LandmarkLike | null
+): LandmarkLike | null {
+  const center = safeLandmark(landmarks, centerIdx);
+  if (!center) return null;
+  const maxRadius =
+    cornerA && cornerB
+      ? Math.max(0.008, Math.hypot(cornerB.x - cornerA.x, cornerB.y - cornerA.y) * 0.45)
+      : 0.03;
+  let sumX = 0;
+  let sumY = 0;
+  let sumZ = 0;
+  let count = 0;
+  for (const idx of ringIndices) {
+    const r = safeLandmark(landmarks, idx);
+    if (!r) continue;
+    if (Math.hypot(r.x - center.x, r.y - center.y) < maxRadius) {
+      sumX += r.x;
+      sumY += r.y;
+      sumZ += Number.isFinite(r.z) ? r.z : center.z;
+      count += 1;
+    }
+  }
+  if (count === ringIndices.length) {
+    return {
+      x: center.x * 0.5 + (sumX / count) * 0.5,
+      y: center.y * 0.5 + (sumY / count) * 0.5,
+      z: center.z * 0.5 + (sumZ / count) * 0.5,
+    };
+  }
+  return center;
+}
+
+/**
+ * Projects upper eyelid center relative to rigid eye-corner baseline along screen-down axis.
+ * Only includes flanking lid points when near the primary point (guards synthetic fixtures).
+ */
+function upperLidOffsetInCornerFrame(
+  landmarks: LandmarkLike[],
+  lidIndices: readonly number[],
+  imageLeftCorner: LandmarkLike,
+  imageRightCorner: LandmarkLike,
+  aspect: number
+): number | null {
+  const primary = safeLandmark(landmarks, lidIndices[0]);
+  if (!primary) return null;
+  let sumX = primary.x;
+  let sumY = primary.y;
+  let count = 1;
+  for (let i = 1; i < lidIndices.length; i += 1) {
+    const pt = safeLandmark(landmarks, lidIndices[i]);
+    if (!pt) continue;
+    if (Math.hypot(pt.x - primary.x, pt.y - primary.y) < 0.08) {
+      sumX += pt.x;
+      sumY += pt.y;
+      count += 1;
+    }
+  }
+  const lx = imageLeftCorner.x * aspect;
+  const ly = imageLeftCorner.y;
+  const rx = imageRightCorner.x * aspect;
+  const ry = imageRightCorner.y;
+  const dx = lx - rx;
+  const dy = ly - ry;
+  const width = Math.max(1e-4, Math.hypot(dx, dy));
+  const ux = dx / width;
+  const uy = dy / width;
+  const vx = uy;
+  const vy = -ux;
+  const mx = (lx + rx) * 0.5;
+  const my = (ly + ry) * 0.5;
+  const relX = (sumX / count) * aspect - mx;
+  const relY = sumY / count - my;
+  return clamp(((relX * vx + relY * vy) / width) * 3.2, -2.5, 2.5);
+}
+
+/**
  * Solves an n x n linear system A * x = b via Gaussian elimination with partial pivoting.
  */
 function solveLinearSystem(A: number[][], b: number[]): number[] | null {
@@ -197,6 +289,19 @@ function solveLinearSystem(A: number[][], b: number[]): number[] | null {
     }
   }
   return M.map((row) => row[n]);
+}
+
+function invertMatrix(A: number[][]): number[][] | null {
+  const n = A.length;
+  const inv: number[][] = Array.from({ length: n }, () => Array(n).fill(0));
+  for (let k = 0; k < n; k += 1) {
+    const e = Array(n).fill(0);
+    e[k] = 1;
+    const col = solveLinearSystem(A, e);
+    if (!col) return null;
+    for (let r = 0; r < n; r += 1) inv[r][k] = col[r];
+  }
+  return inv;
 }
 
 function trimmedMeanAxis(values: number[], trimFraction: number): number {
@@ -234,6 +339,233 @@ export function computeTrimmedMeanVec3(points: Vec3[], trimFraction = 0.2): Vec3
     x: trimmedMeanAxis(valid.map((p) => p.x), trimFraction),
     y: trimmedMeanAxis(valid.map((p) => p.y), trimFraction),
     z: trimmedMeanAxis(valid.map((p) => p.z), trimFraction),
+  };
+}
+
+/**
+ * Per-feature trimmed mean across multi-feature gaze vectors.
+ */
+export function computeTrimmedMeanFeatures(
+  points: GazeFeatureVector[],
+  trimFraction = 0.2
+): GazeFeatureVector | null {
+  const valid = points.filter(
+    (p) =>
+      Number.isFinite(p.irisX) &&
+      Number.isFinite(p.irisY) &&
+      Number.isFinite(p.bsX) &&
+      Number.isFinite(p.bsY) &&
+      Number.isFinite(p.lidY) &&
+      Number.isFinite(p.yaw) &&
+      Number.isFinite(p.pitch)
+  );
+  if (valid.length === 0) return null;
+  return {
+    irisX: trimmedMeanAxis(valid.map((p) => p.irisX), trimFraction),
+    irisY: trimmedMeanAxis(valid.map((p) => p.irisY), trimFraction),
+    bsX: trimmedMeanAxis(valid.map((p) => p.bsX), trimFraction),
+    bsY: trimmedMeanAxis(valid.map((p) => p.bsY), trimFraction),
+    lidY: trimmedMeanAxis(valid.map((p) => p.lidY), trimFraction),
+    yaw: trimmedMeanAxis(valid.map((p) => p.yaw), trimFraction),
+    pitch: trimmedMeanAxis(valid.map((p) => p.pitch), trimFraction),
+  };
+}
+
+function computeFeatureStats(rows: number[][]): { means: number[]; stds: number[]; scales: number[] } {
+  const n = rows.length;
+  const cols = rows[0].length;
+  const means = Array(cols).fill(0);
+  const stds = Array(cols).fill(0);
+  for (let i = 0; i < n; i += 1) {
+    for (let c = 0; c < cols; c += 1) means[c] += rows[i][c];
+  }
+  for (let c = 0; c < cols; c += 1) means[c] /= n;
+  for (let i = 0; i < n; i += 1) {
+    for (let c = 0; c < cols; c += 1) stds[c] += (rows[i][c] - means[c]) ** 2;
+  }
+  const scales = stds.map((v, c) => {
+    const s = Math.sqrt(v / n);
+    stds[c] = s;
+    return Number.isFinite(s) && s >= 1e-4 ? s : 0;
+  });
+  return { means, stds, scales };
+}
+
+function fitAxisRidgeLoocv(
+  rawRows: number[][],
+  targets: number[],
+  means: number[],
+  scales: number[]
+): { weights: number[]; lambda: number; loocvError: number; r2: number } | null {
+  const n = rawRows.length;
+  const featDims = rawRows[0].length;
+  const dims = featDims + 1; // + intercept
+  const LAMBDAS = [0.03, 0.1, 0.3, 0.8, 2.0, 5.0];
+
+  const Z: number[][] = rawRows.map((row) => [
+    ...row.map((v, k) => (scales[k] > 0 ? (v - means[k]) / scales[k] : 0)),
+    1,
+  ]);
+
+  let targetMean = 0;
+  for (let i = 0; i < n; i += 1) targetMean += targets[i];
+  targetMean /= n;
+  let targetVar = 0;
+  for (let i = 0; i < n; i += 1) targetVar += (targets[i] - targetMean) ** 2;
+  targetVar /= n;
+
+  let best: { weights: number[]; lambda: number; mse: number } | null = null;
+  for (const lambda of LAMBDAS) {
+    const A: number[][] = Array.from({ length: dims }, (_, r) =>
+      Array.from({ length: dims }, (_, c) => (r === c ? (r < featDims ? lambda : 1e-4) : 0))
+    );
+    const b = Array(dims).fill(0);
+    for (let i = 0; i < n; i += 1) {
+      const zi = Z[i];
+      for (let r = 0; r < dims; r += 1) {
+        for (let c = 0; c < dims; c += 1) A[r][c] += zi[r] * zi[c];
+        b[r] += zi[r] * targets[i];
+      }
+    }
+    const w = solveLinearSystem(A, b);
+    const Ainv = invertMatrix(A);
+    if (!w || !Ainv || !w.every(Number.isFinite)) continue;
+
+    let mse = 0;
+    let valid = true;
+    for (let i = 0; i < n; i += 1) {
+      const zi = Z[i];
+      let pred = 0;
+      let h = 0;
+      for (let r = 0; r < dims; r += 1) {
+        pred += zi[r] * w[r];
+        let rowDot = 0;
+        for (let c = 0; c < dims; c += 1) rowDot += Ainv[r][c] * zi[c];
+        h += zi[r] * rowDot;
+      }
+      const err = (targets[i] - pred) / Math.max(0.05, 1 - h);
+      if (!Number.isFinite(err)) {
+        valid = false;
+        break;
+      }
+      mse += err * err;
+    }
+    if (!valid) continue;
+    mse /= n;
+    if (!best || mse < best.mse) {
+      best = { weights: w, lambda, mse };
+    }
+  }
+
+  if (!best) return null;
+  return {
+    weights: best.weights,
+    lambda: best.lambda,
+    loocvError: Math.sqrt(best.mse),
+    r2: clamp(1 - best.mse / Math.max(1e-6, targetVar), -1, 1),
+  };
+}
+
+/**
+ * Fits independent standardized multi-feature ridge regressions for screen X and Y
+ * using exact analytical leave-one-out cross-validation (LOOCV) to pick lambda.
+ */
+export function fitMultiFeatureGazeCalibration(
+  samples: MultiFeatureCalibrationSample[]
+): GazeCalibrationMatrix | null {
+  if (samples.length < 5) return null;
+
+  for (const s of samples) {
+    const f = s.features;
+    if (
+      !Number.isFinite(f.irisX) ||
+      !Number.isFinite(f.irisY) ||
+      !Number.isFinite(f.bsX) ||
+      !Number.isFinite(f.bsY) ||
+      !Number.isFinite(f.lidY) ||
+      !Number.isFinite(s.targetScreenNorm.x) ||
+      !Number.isFinite(s.targetScreenNorm.y)
+    ) {
+      return null;
+    }
+  }
+
+  const rawXRows = samples.map((s) => [s.features.irisX, s.features.bsX, s.features.irisY]);
+  const rawYRows = samples.map((s) => [
+    s.features.irisY,
+    s.features.bsY,
+    s.features.lidY,
+    s.features.irisX,
+  ]);
+  const targetsX = samples.map((s) => s.targetScreenNorm.x);
+  const targetsY = samples.map((s) => s.targetScreenNorm.y);
+
+  const statsX = computeFeatureStats(rawXRows);
+  const statsY = computeFeatureStats(rawYRows);
+
+  // Degeneracy guard: require actual movement on both horizontal and vertical signal groups
+  const hasHorizSignal = statsX.stds[0] >= 0.008 || statsX.stds[1] >= 0.008;
+  const hasVertSignal =
+    statsY.stds[0] >= 0.008 || statsY.stds[1] >= 0.008 || statsY.stds[2] >= 0.008;
+  if (!hasHorizSignal || !hasVertSignal) return null;
+
+  const xFit = fitAxisRidgeLoocv(rawXRows, targetsX, statsX.means, statsX.scales);
+  const yFit = fitAxisRidgeLoocv(rawYRows, targetsY, statsY.means, statsY.scales);
+  if (!xFit || !yFit) return null;
+
+  const multiFeature: MultiFeatureGazeModel = {
+    weightsX: xFit.weights,
+    meansX: statsX.means,
+    scalesX: statsX.scales,
+    lambdaX: xFit.lambda,
+    weightsY: yFit.weights,
+    meansY: statsY.means,
+    scalesY: statsY.scales,
+    lambdaY: yFit.lambda,
+  };
+
+  return {
+    ax: xFit.weights[0],
+    bx: xFit.weights[2],
+    cx: xFit.weights[3],
+    ay: yFit.weights[3],
+    by: yFit.weights[0],
+    cy: yFit.weights[4],
+    multiFeature,
+    loocvErrorX: xFit.loocvError,
+    loocvErrorY: yFit.loocvError,
+    r2X: xFit.r2,
+    r2Y: yFit.r2,
+    residual: Math.hypot(xFit.loocvError, yFit.loocvError),
+    samplesCount: samples.length,
+    calibratedAt: Date.now(),
+  };
+}
+
+export function applyMultiFeatureGazeCalibration(
+  features: GazeFeatureVector,
+  calibration: GazeCalibrationMatrix | null
+): Vec2 | null {
+  const mf = calibration?.multiFeature;
+  if (!mf) return null;
+
+  const featsX = [features.irisX, features.bsX, features.irisY];
+  let x = mf.weightsX[3] ?? 0;
+  for (let k = 0; k < 3; k += 1) {
+    const z = mf.scalesX[k] > 0 ? clamp((featsX[k] - mf.meansX[k]) / mf.scalesX[k], -3.2, 3.2) : 0;
+    x += (mf.weightsX[k] ?? 0) * z;
+  }
+
+  const featsY = [features.irisY, features.bsY, features.lidY, features.irisX];
+  let y = mf.weightsY[4] ?? 0;
+  for (let k = 0; k < 4; k += 1) {
+    const z = mf.scalesY[k] > 0 ? clamp((featsY[k] - mf.meansY[k]) / mf.scalesY[k], -3.2, 3.2) : 0;
+    y += (mf.weightsY[k] ?? 0) * z;
+  }
+
+  return {
+    x: clamp(x, -1, 1),
+    y: clamp(y, -1, 1),
   };
 }
 
@@ -412,20 +744,21 @@ export function estimateHeadAndGaze(
     blendshapes?: BlendshapeCategoryLike[];
     previousGaze?: Vec2;
     previousIrisGaze?: Vec2;
+    previousFeatures?: GazeFeatureVector;
   }
 ): HeadPoseEstimate | null {
   if (!landmarks || landmarks.length < 468) return null;
 
   const aspect = clamp(videoW / Math.max(1, videoH), 0.3, 3.0);
 
-  // Iris centers: 468 (subject right eye), 473 (subject left eye); fallback to eye corners
+  // Iris centers (5-point centroid with fallback to center index): 468 (right), 473 (left)
   const rOuter = safeLandmark(landmarks, 33);
   const rInner = safeLandmark(landmarks, 133);
   const lInner = safeLandmark(landmarks, 362);
   const lOuter = safeLandmark(landmarks, 263);
 
-  const irisR = safeLandmark(landmarks, 468);
-  const irisL = safeLandmark(landmarks, 473);
+  const irisR = computeIrisCentroid(landmarks, 468, [469, 470, 471, 472], rOuter, rInner);
+  const irisL = computeIrisCentroid(landmarks, 473, [474, 475, 476, 477], lInner, lOuter);
 
   const rightEyeCenter: Vec2 | null = irisR
     ? { x: irisR.x, y: irisR.y }
@@ -502,37 +835,60 @@ export function estimateHeadAndGaze(
   const neutralIris = calibration.neutralIrisOffset ?? { x: 0, y: 0 };
   let rawIrisGaze: Vec2;
   let rawGaze: Vec2;
+  let gazeFeatures: GazeFeatureVector;
 
   if (isBlinking && options?.previousGaze) {
     rawIrisGaze = options.previousIrisGaze
       ? { x: options.previousIrisGaze.x, y: options.previousIrisGaze.y }
       : { x: options.previousGaze.x, y: options.previousGaze.y };
     rawGaze = { x: options.previousGaze.x, y: options.previousGaze.y };
+    gazeFeatures = options.previousFeatures
+      ? { ...options.previousFeatures }
+      : {
+          irisX: rawIrisGaze.x,
+          irisY: rawIrisGaze.y,
+          bsX: 0,
+          bsY: 0,
+          lidY: 0,
+          yaw: euler.yaw,
+          pitch: euler.pitch,
+        };
   } else {
     // 1. Roll-invariant rigid eye-corner iris offset (+X screen right, +Y screen down)
     let irisX = 0;
     let irisY = 0;
     let irisCount = 0;
+    let lidSum = 0;
+    let lidCount = 0;
     if (irisR && rOuter && rInner) {
       const o = irisOffsetInRigidCornerFrame(irisR, rOuter, rInner, aspect);
       irisX += o.x;
       irisY += o.y;
       irisCount += 1;
+      const rLid = upperLidOffsetInCornerFrame(landmarks, [159, 158, 160], rOuter, rInner, aspect);
+      if (rLid !== null) {
+        lidSum += rLid;
+        lidCount += 1;
+      }
     }
     if (irisL && lInner && lOuter) {
       const o = irisOffsetInRigidCornerFrame(irisL, lInner, lOuter, aspect);
       irisX += o.x;
       irisY += o.y;
       irisCount += 1;
+      const lLid = upperLidOffsetInCornerFrame(landmarks, [386, 385, 387], lInner, lOuter, aspect);
+      if (lLid !== null) {
+        lidSum += lLid;
+        lidCount += 1;
+      }
     }
     if (irisCount > 0) {
       irisX = clamp(irisX / irisCount, -2.5, 2.5);
       irisY = clamp(irisY / irisCount, -2.5, 2.5);
     }
+    const lidY = lidCount > 0 ? clamp(lidSum / lidCount, -2.5, 2.5) : 0;
 
     // 2. ARKit blendshape gaze cue
-    // MediaPipe *Left/*Right correspond to subject's face in unmirrored camera frames:
-    // looking toward screen RIGHT (subject's right) triggers eyeLookOutRight + eyeLookInLeft.
     let bsX = 0;
     let bsY = 0;
     let hasBs = false;
@@ -550,6 +906,16 @@ export function estimateHeadAndGaze(
       bsY = clamp((lookDownL + lookDownR - (lookUpL + lookUpR)) * 1.15, -2.5, 2.5);
       hasBs = true;
     }
+
+    gazeFeatures = {
+      irisX,
+      irisY,
+      bsX,
+      bsY,
+      lidY,
+      yaw: euler.yaw,
+      pitch: euler.pitch,
+    };
 
     // Pure iris + eye-look signal (independent of head yaw/pitch and mutable neutralIrisOffset)
     rawIrisGaze = hasBs
@@ -571,19 +937,27 @@ export function estimateHeadAndGaze(
     };
   }
 
-  const irisGaze: Vec2 = calibration.irisCalibration
-    ? applyGazeCalibration(rawIrisGaze, calibration.irisCalibration)
-    : {
-        x: clamp(rawIrisGaze.x - neutralIris.x, -1, 1),
-        y: clamp(rawIrisGaze.y - neutralIris.y, -1, 1),
-      };
+  const multiOut = applyMultiFeatureGazeCalibration(gazeFeatures, calibration.gazeCalibration);
+  let irisGaze: Vec2;
+  let gaze: Vec2;
+  if (multiOut) {
+    irisGaze = multiOut;
+    gaze = multiOut;
+  } else {
+    irisGaze = calibration.irisCalibration
+      ? applyGazeCalibration(rawIrisGaze, calibration.irisCalibration)
+      : {
+          x: clamp(rawIrisGaze.x - neutralIris.x, -1, 1),
+          y: clamp(rawIrisGaze.y - neutralIris.y, -1, 1),
+        };
 
-  const gaze: Vec2 = calibration.gazeCalibration
-    ? applyGazeCalibration(rawGaze, calibration.gazeCalibration)
-    : {
-        x: clamp(irisGaze.x * 0.85 + clamp(euler.yaw * 1.15, -1, 1) * 0.18, -1, 1),
-        y: clamp(irisGaze.y * 0.85 + clamp(-euler.pitch * 1.25, -1, 1) * 0.18, -1, 1),
-      };
+    gaze = calibration.gazeCalibration
+      ? applyGazeCalibration(rawGaze, calibration.gazeCalibration)
+      : {
+          x: clamp(irisGaze.x * 0.85 + clamp(euler.yaw * 1.15, -1, 1) * 0.18, -1, 1),
+          y: clamp(irisGaze.y * 0.85 + clamp(-euler.pitch * 1.25, -1, 1) * 0.18, -1, 1),
+        };
+  }
 
   return {
     eye: { x: centeredX, y: centeredY, z: centeredZ },
@@ -592,6 +966,7 @@ export function estimateHeadAndGaze(
     irisGaze,
     rawIrisGaze,
     rawGaze,
+    gazeFeatures,
     yaw: euler.yaw,
     pitch: euler.pitch,
     roll: euler.roll,

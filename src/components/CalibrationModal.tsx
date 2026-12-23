@@ -177,7 +177,10 @@ export function CalibrationModal() {
             <div style={{ fontSize: 12.5, fontWeight: 500 }}>Eye-Gaze Interaction</div>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
               {calibration.gazeCalibration
-                ? `Calibrated (${calibration.gazeCalibration.samplesCount} pts · ${(calibration.gazeCalibration.residual * 100).toFixed(1)}% err)`
+                ? calibration.gazeCalibration.r2X !== undefined &&
+                  calibration.gazeCalibration.r2Y !== undefined
+                  ? `Calibrated (${calibration.gazeCalibration.samplesCount} pts · H ${Math.round(Math.max(0, calibration.gazeCalibration.r2X) * 100)}% · V ${Math.round(Math.max(0, calibration.gazeCalibration.r2Y) * 100)}%)`
+                  : `Calibrated (${calibration.gazeCalibration.samplesCount} pts · ${(calibration.gazeCalibration.residual * 100).toFixed(1)}% err)`
                 : 'Using uncalibrated default iris + blendshape estimate.'}
             </div>
           </div>

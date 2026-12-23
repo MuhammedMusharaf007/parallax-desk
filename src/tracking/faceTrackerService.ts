@@ -1,5 +1,11 @@
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
-import type { CalibrationConfig, TrackingMode, Vec2, Vec3 } from '../types/spatial';
+import type {
+  CalibrationConfig,
+  GazeFeatureVector,
+  TrackingMode,
+  Vec2,
+  Vec3,
+} from '../types/spatial';
 import { DEFAULT_CALIBRATION } from '../types/spatial';
 import {
   clamp,
@@ -47,12 +53,22 @@ export class FaceTrackerService {
   private onCalibrationChange?: (cal: CalibrationConfig) => void;
 
   private readonly eyeFilter = new OneEuroFilter3D({ minCutoff: 1.15, beta: 0.08, dCutoff: 1.0 });
-  private readonly gazeFilter = new OneEuroFilter2D({ minCutoff: 1.85, beta: 0.45, dCutoff: 1.0 });
-  private readonly irisFilter = new OneEuroFilter2D({ minCutoff: 1.9, beta: 0.5, dCutoff: 1.0 });
+  private readonly gazeFilter = new OneEuroFilter2D({ minCutoff: 1.1, beta: 0.65, dCutoff: 1.0 });
+  private readonly irisFilter = new OneEuroFilter2D({ minCutoff: 1.15, beta: 0.65, dCutoff: 1.0 });
   private readonly mouseTargetEye: Vec3 = { x: 0, y: 0, z: getNeutralEyeZ(DEFAULT_CALIBRATION.screenPresetId) };
   private readonly mouseTargetGaze: Vec2 = { x: 0, y: 0 };
   private lastRawGaze: Vec2 = { x: 0, y: 0 };
   private lastRawIrisGaze: Vec2 = { x: 0, y: 0 };
+  private lastGazeFeatures: GazeFeatureVector = {
+    irisX: 0,
+    irisY: 0,
+    bsX: 0,
+    bsY: 0,
+    lidY: 0,
+    yaw: 0,
+    pitch: 0,
+  };
+  private lastVideoTime = -1;
   private lastVideoTimestamp = -1;
   private lastFrameMs = performance.now();
   private trackingFrames = 0;
@@ -77,13 +93,37 @@ export class FaceTrackerService {
 
   setCalibration(cal: CalibrationConfig): void {
     const prevPreset = this.calibration.screenPresetId;
+    const prevCalibratedAt = this.calibration.gazeCalibration?.calibratedAt;
+    const nextCalibratedAt = cal.gazeCalibration?.calibratedAt;
+    const mf = cal.gazeCalibration?.multiFeature;
     this.calibration = {
       ...cal,
       neutralOffset: { ...cal.neutralOffset },
       neutralIrisOffset: { ...(cal.neutralIrisOffset ?? { x: 0, y: 0 }) },
-      gazeCalibration: cal.gazeCalibration ? { ...cal.gazeCalibration } : null,
+      gazeCalibration: cal.gazeCalibration
+        ? {
+            ...cal.gazeCalibration,
+            ...(mf
+              ? {
+                  multiFeature: {
+                    ...mf,
+                    weightsX: [...mf.weightsX],
+                    meansX: [...mf.meansX],
+                    scalesX: [...mf.scalesX],
+                    weightsY: [...mf.weightsY],
+                    meansY: [...mf.meansY],
+                    scalesY: [...mf.scalesY],
+                  },
+                }
+              : {}),
+          }
+        : null,
       irisCalibration: cal.irisCalibration ? { ...cal.irisCalibration } : null,
     };
+    if (nextCalibratedAt !== prevCalibratedAt) {
+      this.gazeFilter.reset();
+      this.irisFilter.reset();
+    }
     if (prevPreset !== cal.screenPresetId && this.mode !== 'camera') {
       const neutralZ = getNeutralEyeZ(cal.screenPresetId);
       this.mouseTargetEye.z = neutralZ;
@@ -280,13 +320,14 @@ export class FaceTrackerService {
     trackingBus.current.status = 'initializing';
     trackingBus.current.statusMessage = 'Loading face & iris tracker…';
     trackingBus.emitFrame(true);
+    this.lastVideoTime = -1;
 
     try {
       const isPortrait = window.innerHeight > window.innerWidth;
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          width: { ideal: isPortrait ? 480 : 640 },
-          height: { ideal: isPortrait ? 640 : 480 },
+          width: { ideal: isPortrait ? 720 : 1280 },
+          height: { ideal: isPortrait ? 1280 : 720 },
           frameRate: { ideal: 30 },
           facingMode: 'user',
         },
@@ -333,6 +374,7 @@ export class FaceTrackerService {
   }
 
   private stopCameraStream(): void {
+    this.lastVideoTime = -1;
     if (this.mediaStream) {
       this.mediaStream.getTracks().forEach((track) => track.stop());
       this.mediaStream = null;
@@ -411,11 +453,13 @@ export class FaceTrackerService {
         );
         const strength = clamp(this.calibration.irisParallaxStrength ?? 0.55, 0, 1);
         const eye = trackingBus.current.eye;
-        const look = this.calibration.irisCalibration
-          ? trackingBus.current.irisGaze
-          : this.calibration.gazeCalibration
-            ? trackingBus.current.gaze
-            : trackingBus.current.irisGaze;
+        const look = this.calibration.gazeCalibration?.multiFeature
+          ? trackingBus.current.gaze
+          : this.calibration.irisCalibration
+            ? trackingBus.current.irisGaze
+            : this.calibration.gazeCalibration
+              ? trackingBus.current.gaze
+              : trackingBus.current.irisGaze;
         const maxX = screen.screenW * 0.42;
         const maxY = screen.screenH * 0.36;
         trackingBus.current.effectiveEye = {
@@ -455,6 +499,12 @@ export class FaceTrackerService {
       return;
     }
 
+    // Only run inference and bump cameraFrameSeq when a brand new video frame arrives
+    if (video.currentTime === this.lastVideoTime) {
+      return;
+    }
+    this.lastVideoTime = video.currentTime;
+
     const safeTs = nowMs > this.lastVideoTimestamp ? nowMs : this.lastVideoTimestamp + 1;
     this.lastVideoTimestamp = safeTs;
 
@@ -492,6 +542,7 @@ export class FaceTrackerService {
         blendshapes: result.faceBlendshapes?.[0]?.categories,
         previousGaze: this.lastRawGaze,
         previousIrisGaze: this.lastRawIrisGaze,
+        previousFeatures: this.lastGazeFeatures,
       }
     );
 
@@ -508,6 +559,7 @@ export class FaceTrackerService {
     if (!estimate.isBlinking) {
       this.lastRawGaze = estimate.rawGaze;
       this.lastRawIrisGaze = estimate.rawIrisGaze;
+      this.lastGazeFeatures = estimate.gazeFeatures;
     }
 
     trackingBus.current.faceDetected = true;
@@ -521,6 +573,7 @@ export class FaceTrackerService {
     trackingBus.current.irisGaze = smoothIris;
     trackingBus.current.rawIrisGaze = estimate.rawIrisGaze;
     trackingBus.current.rawGaze = estimate.rawGaze;
+    trackingBus.current.gazeFeatures = estimate.gazeFeatures;
     trackingBus.current.gaze = smoothGaze;
     trackingBus.current.yaw = estimate.yaw;
     trackingBus.current.pitch = estimate.pitch;

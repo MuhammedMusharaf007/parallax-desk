@@ -80,6 +80,12 @@ export function TrackingWidget() {
             </span>
           </div>
           <div className="stat-row">
+            <span>Iris</span>
+            <span className="stat-val">
+              {snap.irisGaze.x.toFixed(2)}, {snap.irisGaze.y.toFixed(2)}
+            </span>
+          </div>
+          <div className="stat-row">
             <span>Yaw</span>
             <span className="stat-val">{yawDeg}°</span>
           </div>
@@ -121,13 +127,25 @@ export function TrackingWidget() {
           >
             Dwell
           </button>
+          <button
+            type="button"
+            className={`mini-toggle ${(calibration.irisParallaxStrength ?? 0.55) > 0.01 ? 'is-active' : ''}`}
+            onClick={() =>
+              updateCalibration({
+                irisParallaxStrength: (calibration.irisParallaxStrength ?? 0.55) > 0.01 ? 0 : 0.55,
+              })
+            }
+            title="Couple iris movement directly into 3D camera parallax"
+          >
+            Iris 3D
+          </button>
         </div>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10, color: 'var(--text-muted)' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
           Depth
           <input
             type="range"
             className="range-slider"
-            style={{ width: 52 }}
+            style={{ width: 42 }}
             min={0.5}
             max={1.8}
             step={0.05}

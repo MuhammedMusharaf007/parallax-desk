@@ -6,8 +6,10 @@ export type TelemetryListener = (state: TrackingState) => void;
 
 const INITIAL_TRACKING_STATE: TrackingState = {
   eye: { x: 0, y: 0, z: DEFAULT_EYE_Z },
+  effectiveEye: { x: 0, y: 0, z: DEFAULT_EYE_Z },
   rawEye: { x: 0, y: 0, z: DEFAULT_EYE_Z },
   gaze: { x: 0, y: 0 },
+  irisGaze: { x: 0, y: 0 },
   rawGaze: { x: 0, y: 0 },
   yaw: 0,
   pitch: 0,
@@ -38,8 +40,10 @@ class TrackingBus {
   readonly current: TrackingState = {
     ...INITIAL_TRACKING_STATE,
     eye: { ...INITIAL_TRACKING_STATE.eye },
+    effectiveEye: { ...INITIAL_TRACKING_STATE.effectiveEye },
     rawEye: { ...INITIAL_TRACKING_STATE.rawEye },
     gaze: { ...INITIAL_TRACKING_STATE.gaze },
+    irisGaze: { ...INITIAL_TRACKING_STATE.irisGaze },
     rawGaze: { ...INITIAL_TRACKING_STATE.rawGaze },
     gazeScreenPx: { ...INITIAL_TRACKING_STATE.gazeScreenPx },
   };
@@ -67,8 +71,10 @@ class TrackingBus {
     return {
       ...this.current,
       eye: { ...this.current.eye },
+      effectiveEye: { ...this.current.effectiveEye },
       rawEye: { ...this.current.rawEye },
       gaze: { ...this.current.gaze },
+      irisGaze: { ...this.current.irisGaze },
       rawGaze: { ...this.current.rawGaze },
       gazeScreenPx: { ...this.current.gazeScreenPx },
     };

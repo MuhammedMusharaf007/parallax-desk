@@ -249,6 +249,31 @@ export function CalibrationModal() {
 
         <div className="cal-row">
           <div>
+            <div style={{ fontSize: 12.5, fontWeight: 500 }}>Iris Look-Around 3D</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Shift the 3D view directly from iris movement (0% = head-only).
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <input
+              type="range"
+              className="range-slider"
+              style={{ width: 108 }}
+              min={0}
+              max={1}
+              step={0.05}
+              value={calibration.irisParallaxStrength ?? 0.55}
+              onChange={(e) => updateCalibration({ irisParallaxStrength: Number(e.target.value) })}
+              aria-label="Iris look-around 3D strength"
+            />
+            <span className="mono" style={{ fontSize: 11, minWidth: 34, textAlign: 'right' }}>
+              {Math.round((calibration.irisParallaxStrength ?? 0.55) * 100)}%
+            </span>
+          </div>
+        </div>
+
+        <div className="cal-row">
+          <div>
             <div style={{ fontSize: 12.5, fontWeight: 500 }}>Eye-Gaze Interaction</div>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
               {calibration.gazeCalibration

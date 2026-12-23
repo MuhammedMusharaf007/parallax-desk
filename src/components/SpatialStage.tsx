@@ -62,6 +62,7 @@ export function SpatialStage() {
   const windowsRef = useRef<SpatialWindowState[]>(windows);
   const liftMapRef = useRef<Map<WindowId, number>>(new Map());
   const presetRef = useRef(calibration.screenPresetId);
+  const irisStrengthRef = useRef(calibration.irisParallaxStrength ?? 0.55);
   const mobileRef = useRef({ isMobile, mobileActiveWindowId, mobileDepthZ });
   const dwellRef = useRef<{ targetId: WindowId | null; sinceMs: number; triggered: boolean }>({
     targetId: null,
@@ -77,6 +78,10 @@ export function SpatialStage() {
   useEffect(() => {
     presetRef.current = calibration.screenPresetId;
   }, [calibration.screenPresetId]);
+
+  useEffect(() => {
+    irisStrengthRef.current = calibration.irisParallaxStrength ?? 0.55;
+  }, [calibration.irisParallaxStrength]);
 
   useEffect(() => {
     mobileRef.current = { isMobile, mobileActiveWindowId, mobileDepthZ };
@@ -106,7 +111,7 @@ export function SpatialStage() {
         const mob = mobileRef.current;
 
         // 1. Synchronized CSS 3D perspective & perspective-origin
-        const css = computeCssPerspective(state.eye, screen);
+        const css = computeCssPerspective(state.effectiveEye, screen);
         stage.style.perspective = `${css.perspectivePx.toFixed(2)}px`;
         stage.style.perspectiveOrigin = `${css.originXPx.toFixed(2)}px ${css.originYPx.toFixed(2)}px`;
 
@@ -120,12 +125,17 @@ export function SpatialStage() {
                 0.28,
                 Math.min(1.15, Math.min(screen.screenW, screen.screenH) / 0.299)
               );
-              const targetLift = state.mode === 'camera' && state.faceDetected ? 0.005 : 0;
+              const cameraFaceActive = state.mode === 'camera' && state.faceDetected;
+              const targetLift = cameraFaceActive ? 0.005 : 0;
+              const irisStrength = cameraFaceActive
+                ? Math.max(0, Math.min(1, irisStrengthRef.current))
+                : 0;
+              const rotY = state.irisGaze.x * 5.5 * irisStrength;
               el.style.transform = computeSpatialWindowTransform(
                 { x: 0, y: 0.005 * unitScale, z: mob.mobileDepthZ + targetLift },
-                0,
+                rotY,
                 screen,
-                state.eye.z
+                state.effectiveEye.z
               );
               el.classList.remove('is-gazed');
             }
@@ -139,7 +149,7 @@ export function SpatialStage() {
 
           for (const win of windowsRef.current) {
             if (!win.open || win.minimized) continue;
-            const p = projectWorldToScreen({ x: win.x, y: win.y, z: win.z }, state.eye, screen);
+            const p = projectWorldToScreen({ x: win.x, y: win.y, z: win.z }, state.effectiveEye, screen);
             if (!p.visible) continue;
             const hw = (win.width * p.scale) * 0.5;
             const hh = (win.height * p.scale) * 0.5;
@@ -195,7 +205,7 @@ export function SpatialStage() {
               { x: win.x, y: win.y, z: win.z + nextLift },
               win.rotY,
               screen,
-              state.eye.z
+              state.effectiveEye.z
             );
             if (isGazed) {
               el.classList.add('is-gazed');

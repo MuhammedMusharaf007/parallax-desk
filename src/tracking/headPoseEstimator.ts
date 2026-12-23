@@ -27,6 +27,8 @@ export interface HeadPoseEstimate {
   eye: Vec3;
   rawEye: Vec3;
   gaze: Vec2;
+  irisGaze: Vec2;
+  rawIrisGaze: Vec2;
   rawGaze: Vec2;
   yaw: number;
   pitch: number;
@@ -62,7 +64,8 @@ function midpoint(a: LandmarkLike, b: LandmarkLike): Vec2 {
 }
 
 /**
- * Extracts yaw, pitch, roll (in radians) from MediaPipe column-major 4x4 facialTransformationMatrix.
+ * Extracts yaw (+screen right), pitch (+up), roll from MediaPipe's column-major
+ * 4x4 facialTransformationMatrix using its forward (+Z) column (m[8], m[9], m[10]).
  */
 export function extractHeadEulerFromMatrix(matrix: MatrixLike | undefined): {
   yaw: number;
@@ -71,27 +74,14 @@ export function extractHeadEulerFromMatrix(matrix: MatrixLike | undefined): {
 } | null {
   if (!matrix || !matrix.data || matrix.data.length < 16) return null;
   const m = matrix.data;
-  // Column-major 3x3 rotation block
-  const r00 = m[0];
-  const r10 = m[1];
-  const r20 = m[2];
-  const r21 = m[6];
-  const r22 = m[10];
-  const sy = Math.hypot(r00, r10);
-  if (!Number.isFinite(sy)) return null;
-
-  let pitch = 0;
-  let yaw = 0;
-  let roll = 0;
-  if (sy > 1e-6) {
-    pitch = Math.atan2(r21, r22);
-    yaw = Math.atan2(-r20, sy);
-    roll = Math.atan2(r10, r00);
-  } else {
-    pitch = Math.atan2(-m[9], m[5]);
-    yaw = Math.atan2(-r20, sy);
-    roll = 0;
-  }
+  const fx = m[8];
+  const fy = m[9];
+  const fz = m[10];
+  if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz)) return null;
+  const horiz = Math.hypot(fx, fz);
+  const yaw = Math.atan2(-fx, Math.max(1e-4, fz));
+  const pitch = Math.atan2(fy, Math.max(1e-4, horiz));
+  const roll = Math.atan2(m[1], m[0]);
   return { yaw, pitch, roll };
 }
 
@@ -132,26 +122,48 @@ function estimateFallbackEuler(landmarks: LandmarkLike[], aspect: number): {
   return { yaw, pitch, roll };
 }
 
-function irisOffsetInSocket(
+/**
+ * Projects iris center onto the rigid, roll-invariant, aspect-corrected eye-corner frame.
+ * `imageLeftCorner` is the corner toward image-left (screen-right in mirrored front view):
+ *   - Subject right eye: imageLeftCorner = 33 (outer), imageRightCorner = 133 (inner)
+ *   - Subject left eye:  imageLeftCorner = 362 (inner), imageRightCorner = 263 (outer)
+ * Returns (+X screen right, +Y screen down) normalized roughly to [-1, 1].
+ */
+function irisOffsetInRigidCornerFrame(
   iris: LandmarkLike,
-  cornerA: LandmarkLike,
-  cornerB: LandmarkLike,
-  lidTop: LandmarkLike,
-  lidBottom: LandmarkLike
+  imageLeftCorner: LandmarkLike,
+  imageRightCorner: LandmarkLike,
+  aspect: number
 ): Vec2 {
-  const minX = Math.min(cornerA.x, cornerB.x);
-  const maxX = Math.max(cornerA.x, cornerB.x);
-  const width = Math.max(1e-4, maxX - minX);
-  const minY = Math.min(lidTop.y, lidBottom.y);
-  const maxY = Math.max(lidTop.y, lidBottom.y);
-  const height = Math.max(1e-4, maxY - minY);
+  const lx = imageLeftCorner.x * aspect;
+  const ly = imageLeftCorner.y;
+  const rx = imageRightCorner.x * aspect;
+  const ry = imageRightCorner.y;
+  const ix = iris.x * aspect;
+  const iy = iris.y;
 
-  // Image x increases rightward; viewer moving eye right moves iris left in raw unmirrored camera frame
-  const normX = ((iris.x - minX) / width - 0.5) * 2;
-  const normY = ((iris.y - minY) / height - 0.5) * 2;
+  // Axis from image-right corner toward image-left corner (+screen right in mirrored view)
+  const dx = lx - rx;
+  const dy = ly - ry;
+  const width = Math.max(1e-4, Math.hypot(dx, dy));
+  const ux = dx / width;
+  const uy = dy / width;
+
+  // Orthogonal axis pointing screen-down: when u = (-1, 0), v = (0, +1)
+  const vx = uy;
+  const vy = -ux;
+
+  const mx = (lx + rx) * 0.5;
+  const my = (ly + ry) * 0.5;
+  const relX = ix - mx;
+  const relY = iy - my;
+
+  const rawU = (relX * ux + relY * uy) / width;
+  const rawV = (relX * vx + relY * vy) / width;
+
   return {
-    x: clamp(-normX, -1, 1),
-    y: clamp(normY, -1, 1),
+    x: clamp(rawU * 4.2, -1, 1),
+    y: clamp(rawV * 5.6, -1, 1),
   };
 }
 
@@ -275,11 +287,12 @@ export function estimateHeadAndGaze(
     transformationMatrix?: MatrixLike;
     blendshapes?: BlendshapeCategoryLike[];
     previousGaze?: Vec2;
+    previousIrisGaze?: Vec2;
   }
 ): HeadPoseEstimate | null {
   if (!landmarks || landmarks.length < 468) return null;
 
-  const aspect = Math.max(0.5, videoW / Math.max(1, videoH));
+  const aspect = clamp(videoW / Math.max(1, videoH), 0.3, 3.0);
 
   // Iris centers: 468 (subject right eye), 473 (subject left eye); fallback to eye corners
   const rOuter = safeLandmark(landmarks, 33);
@@ -362,32 +375,45 @@ export function estimateHeadAndGaze(
 
   const isBlinking = blinkLeft > 0.55 || blinkRight > 0.55;
 
+  const neutralIris = calibration.neutralIrisOffset ?? { x: 0, y: 0 };
+  let rawIrisGaze: Vec2;
+  let irisGaze: Vec2;
   let rawGaze: Vec2;
+
   if (isBlinking && options?.previousGaze) {
+    rawIrisGaze = options.previousIrisGaze
+      ? { x: options.previousIrisGaze.x, y: options.previousIrisGaze.y }
+      : { x: options.previousGaze.x, y: options.previousGaze.y };
+    irisGaze = {
+      x: clamp(rawIrisGaze.x - neutralIris.x, -1, 1),
+      y: clamp(rawIrisGaze.y - neutralIris.y, -1, 1),
+    };
     rawGaze = { x: options.previousGaze.x, y: options.previousGaze.y };
   } else {
-    // 1. Iris-in-socket cue
+    // 1. Roll-invariant rigid eye-corner iris offset (+X screen right, +Y screen down)
     let irisX = 0;
     let irisY = 0;
     let irisCount = 0;
-    if (irisR && rOuter && rInner && rLidTop && rLidBot) {
-      const o = irisOffsetInSocket(irisR, rOuter, rInner, rLidTop, rLidBot);
+    if (irisR && rOuter && rInner) {
+      const o = irisOffsetInRigidCornerFrame(irisR, rOuter, rInner, aspect);
       irisX += o.x;
       irisY += o.y;
       irisCount += 1;
     }
-    if (irisL && lOuter && lInner && lLidTop && lLidBot) {
-      const o = irisOffsetInSocket(irisL, lInner, lOuter, lLidTop, lLidBot);
+    if (irisL && lInner && lOuter) {
+      const o = irisOffsetInRigidCornerFrame(irisL, lInner, lOuter, aspect);
       irisX += o.x;
       irisY += o.y;
       irisCount += 1;
     }
     if (irisCount > 0) {
-      irisX = clamp((irisX / irisCount) * 2.2, -1, 1);
-      irisY = clamp((irisY / irisCount) * 2.6, -1, 1);
+      irisX = clamp(irisX / irisCount, -1, 1);
+      irisY = clamp(irisY / irisCount, -1, 1);
     }
 
     // 2. ARKit blendshape gaze cue
+    // MediaPipe *Left/*Right correspond to subject's face in unmirrored camera frames:
+    // looking toward screen RIGHT (subject's right) triggers eyeLookOutRight + eyeLookInLeft.
     let bsX = 0;
     let bsY = 0;
     let hasBs = false;
@@ -401,27 +427,34 @@ export function estimateHeadAndGaze(
       const lookDownR = getBlendshape(blendshapes, 'eyeLookDownRight');
       const lookDownL = getBlendshape(blendshapes, 'eyeLookDownLeft');
 
-      // Subject looking to their RIGHT (viewer's left in mirror => Wait: screen right is subject's left!)
-      // In mirrored desktop view, moving eyes right (toward screen right = subject's left) triggers:
-      // eyeLookOutLeft and eyeLookInRight.
-      bsX = clamp((lookOutL + lookInR - (lookOutR + lookInL)) * 0.9, -1, 1);
-      bsY = clamp((lookDownL + lookDownR - (lookUpL + lookUpR)) * 0.9, -1, 1);
+      bsX = clamp((lookOutR + lookInL - (lookOutL + lookInR)) * 1.15, -1, 1);
+      bsY = clamp((lookDownL + lookDownR - (lookUpL + lookUpR)) * 1.15, -1, 1);
       hasBs = true;
     }
 
-    // 3. Subtle head orientation cue (+yaw = looking right, +pitch = looking up => -gazeY)
-    const headX = clamp(euler.yaw * 1.15, -1, 1);
-    const headY = clamp(-euler.pitch * 1.25, -1, 1);
-
-    rawGaze = hasBs
+    // Pure iris + eye-look signal (independent of head yaw/pitch)
+    rawIrisGaze = hasBs
       ? {
-          x: clamp(bsX * 0.48 + irisX * 0.34 + headX * 0.32, -1, 1),
-          y: clamp(bsY * 0.45 + irisY * 0.35 + headY * 0.3, -1, 1),
+          x: clamp(irisX * 0.58 + bsX * 0.52, -1, 1),
+          y: clamp(irisY * 0.48 + bsY * 0.62, -1, 1),
         }
       : {
-          x: clamp(irisX * 0.62 + headX * 0.45, -1, 1),
-          y: clamp(irisY * 0.58 + headY * 0.42, -1, 1),
+          x: irisX,
+          y: irisY,
         };
+
+    irisGaze = {
+      x: clamp(rawIrisGaze.x - neutralIris.x, -1, 1),
+      y: clamp(rawIrisGaze.y - neutralIris.y, -1, 1),
+    };
+
+    // 3. Combined gaze: iris-primary with subtle sign-aligned head orientation assist
+    const headX = clamp(euler.yaw * 1.15, -1, 1);
+    const headY = clamp(-euler.pitch * 1.25, -1, 1);
+    rawGaze = {
+      x: clamp(irisGaze.x * 0.84 + headX * 0.22, -1, 1),
+      y: clamp(irisGaze.y * 0.84 + headY * 0.2, -1, 1),
+    };
   }
 
   const gaze = applyGazeCalibration(rawGaze, calibration.gazeCalibration);
@@ -430,6 +463,8 @@ export function estimateHeadAndGaze(
     eye: { x: centeredX, y: centeredY, z: centeredZ },
     rawEye,
     gaze,
+    irisGaze,
+    rawIrisGaze,
     rawGaze,
     yaw: euler.yaw,
     pitch: euler.pitch,

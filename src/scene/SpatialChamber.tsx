@@ -483,13 +483,13 @@ export function SpatialChamber({
       const state = trackingBus.current;
 
       // Exact off-axis asymmetric frustum projection — NO lookAt, NO updateProjectionMatrix
-      applyOffAxisCamera(camera, state.eye, screen, 0.02, 8);
+      applyOffAxisCamera(camera, state.effectiveEye, screen, 0.02, 8);
 
       // Smooth subtle gaze light glide inside recessed chamber
       const targetLx = state.gaze.x * (screen.screenW * 0.36);
       const targetLy = -state.gaze.y * (screen.screenH * 0.34);
-      gazeLight.position.x += (targetLx - gazeLight.position.x) * 0.08;
-      gazeLight.position.y += (targetLy - gazeLight.position.y) * 0.08;
+      gazeLight.position.x += (targetLx - gazeLight.position.x) * 0.16;
+      gazeLight.position.y += (targetLy - gazeLight.position.y) * 0.16;
 
       // Subtle sculptural breathing & audio reactivity
       const audioLevel = ambientAudio.getLevel();

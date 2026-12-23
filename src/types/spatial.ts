@@ -90,17 +90,23 @@ export interface CalibrationConfig {
   cameraFovDeg: number;
   ipdMeters: number;
   neutralOffset: Vec3;
+  neutralIrisOffset: Vec2;
   depthSensitivity: number;
+  irisParallaxStrength: number;
   gazeCalibration: GazeCalibrationMatrix | null;
 }
 
 export interface TrackingState {
-  /** Smoothed viewer eye position in physical meters. */
+  /** Smoothed viewer head eye position in physical meters. */
   eye: Vec3;
+  /** Head eye position + optional iris-coupled look-around offset used for 3D projection. */
+  effectiveEye: Vec3;
   /** Unsmoothed estimated viewer eye position in meters. */
   rawEye: Vec3;
-  /** Normalized gaze vector in [-1, 1] (+X right, +Y down in screen space). */
+  /** Normalized combined gaze vector in [-1, 1] (+X right, +Y down in screen space). */
   gaze: Vec2;
+  /** Pure iris + eye-look blendshape gaze in [-1, 1], independent of head angle. */
+  irisGaze: Vec2;
   /** Uncalibrated raw gaze vector before affine calibration. */
   rawGaze: Vec2;
   /** Estimated head yaw in radians (+looking right). */
@@ -165,6 +171,8 @@ export const DEFAULT_CALIBRATION: CalibrationConfig = {
   cameraFovDeg: 58,
   ipdMeters: 0.063,
   neutralOffset: { x: 0, y: 0, z: 0 },
+  neutralIrisOffset: { x: 0, y: 0 },
   depthSensitivity: 1.0,
+  irisParallaxStrength: 0.55,
   gazeCalibration: null,
 };

@@ -439,6 +439,12 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
         ...DEFAULT_CALIBRATION.neutralOffset,
         ...persisted.calibration?.neutralOffset,
       },
+      neutralIrisOffset: {
+        ...DEFAULT_CALIBRATION.neutralIrisOffset,
+        ...persisted.calibration?.neutralIrisOffset,
+      },
+      irisParallaxStrength:
+        persisted.calibration?.irisParallaxStrength ?? DEFAULT_CALIBRATION.irisParallaxStrength,
       gazeCalibration: persisted.calibration?.gazeCalibration ?? null,
     };
   });
@@ -447,7 +453,7 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
     persisted.gazeDwellEnabled ?? true
   );
   const [showGazeReticle, setShowGazeReticle] = useState<boolean>(
-    persisted.showGazeReticle ?? !initialIsMobile
+    persisted.showGazeReticle ?? true
   );
   const [showCameraVideo, setShowCameraVideoState] = useState<boolean>(
     persisted.showCameraVideo ?? false
@@ -822,6 +828,9 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
       neutralOffset: patch.neutralOffset
         ? { ...prev.neutralOffset, ...patch.neutralOffset }
         : prev.neutralOffset,
+      neutralIrisOffset: patch.neutralIrisOffset
+        ? { ...prev.neutralIrisOffset, ...patch.neutralIrisOffset }
+        : prev.neutralIrisOffset,
     }));
   }, []);
 

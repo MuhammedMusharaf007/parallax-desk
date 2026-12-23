@@ -42,14 +42,17 @@ export class FaceTrackerService {
   private calibration: CalibrationConfig = {
     ...DEFAULT_CALIBRATION,
     neutralOffset: { ...DEFAULT_CALIBRATION.neutralOffset },
+    neutralIrisOffset: { ...DEFAULT_CALIBRATION.neutralIrisOffset },
   };
   private onCalibrationChange?: (cal: CalibrationConfig) => void;
 
   private readonly eyeFilter = new OneEuroFilter3D({ minCutoff: 1.15, beta: 0.08, dCutoff: 1.0 });
-  private readonly gazeFilter = new OneEuroFilter2D({ minCutoff: 1.4, beta: 0.14, dCutoff: 1.0 });
+  private readonly gazeFilter = new OneEuroFilter2D({ minCutoff: 1.85, beta: 0.45, dCutoff: 1.0 });
+  private readonly irisFilter = new OneEuroFilter2D({ minCutoff: 1.9, beta: 0.5, dCutoff: 1.0 });
   private readonly mouseTargetEye: Vec3 = { x: 0, y: 0, z: getNeutralEyeZ(DEFAULT_CALIBRATION.screenPresetId) };
   private readonly mouseTargetGaze: Vec2 = { x: 0, y: 0 };
   private lastRawGaze: Vec2 = { x: 0, y: 0 };
+  private lastRawIrisGaze: Vec2 = { x: 0, y: 0 };
   private lastVideoTimestamp = -1;
   private lastFrameMs = performance.now();
   private trackingFrames = 0;
@@ -77,12 +80,14 @@ export class FaceTrackerService {
     this.calibration = {
       ...cal,
       neutralOffset: { ...cal.neutralOffset },
+      neutralIrisOffset: { ...(cal.neutralIrisOffset ?? { x: 0, y: 0 }) },
       gazeCalibration: cal.gazeCalibration ? { ...cal.gazeCalibration } : null,
     };
     if (prevPreset !== cal.screenPresetId && this.mode !== 'camera') {
       const neutralZ = getNeutralEyeZ(cal.screenPresetId);
       this.mouseTargetEye.z = neutralZ;
       trackingBus.current.eye.z = neutralZ;
+      trackingBus.current.effectiveEye.z = neutralZ;
       trackingBus.current.rawEye.z = neutralZ;
     }
   }
@@ -105,6 +110,7 @@ export class FaceTrackerService {
 
   recenter(): void {
     const neutralZ = getNeutralEyeZ(this.calibration.screenPresetId);
+    const nowSec = performance.now() / 1000;
     if (this.mode === 'camera' && trackingBus.current.faceDetected) {
       const raw = trackingBus.current.rawEye;
       this.calibration = {
@@ -114,9 +120,18 @@ export class FaceTrackerService {
           y: raw.y,
           z: raw.z - neutralZ,
         },
+        neutralIrisOffset: {
+          x: this.lastRawIrisGaze.x,
+          y: this.lastRawIrisGaze.y,
+        },
       };
-      this.eyeFilter.reset({ x: 0, y: 0, z: neutralZ }, performance.now() / 1000);
+      this.eyeFilter.reset({ x: 0, y: 0, z: neutralZ }, nowSec);
+      this.irisFilter.reset({ x: 0, y: 0 }, nowSec);
+      this.gazeFilter.reset({ x: 0, y: 0 }, nowSec);
       trackingBus.current.eye = { x: 0, y: 0, z: neutralZ };
+      trackingBus.current.effectiveEye = { x: 0, y: 0, z: neutralZ };
+      trackingBus.current.irisGaze = { x: 0, y: 0 };
+      trackingBus.current.gaze = { x: 0, y: 0 };
       this.onCalibrationChange?.(this.calibration);
     } else {
       this.mouseTargetEye.x = 0;
@@ -125,8 +140,12 @@ export class FaceTrackerService {
       this.mouseTargetGaze.x = 0;
       this.mouseTargetGaze.y = 0;
       trackingBus.current.eye = { x: 0, y: 0, z: neutralZ };
+      trackingBus.current.effectiveEye = { x: 0, y: 0, z: neutralZ };
+      trackingBus.current.irisGaze = { x: 0, y: 0 };
       trackingBus.current.gaze = { x: 0, y: 0 };
-      this.eyeFilter.reset({ x: 0, y: 0, z: neutralZ }, performance.now() / 1000);
+      this.eyeFilter.reset({ x: 0, y: 0, z: neutralZ }, nowSec);
+      this.irisFilter.reset({ x: 0, y: 0 }, nowSec);
+      this.gazeFilter.reset({ x: 0, y: 0 }, nowSec);
     }
     trackingBus.emitFrame(true);
   }
@@ -143,6 +162,7 @@ export class FaceTrackerService {
     trackingBus.current.mode = nextMode;
     this.eyeFilter.reset();
     this.gazeFilter.reset();
+    this.irisFilter.reset();
 
     if (nextMode === 'camera') {
       await this.startCamera();
@@ -368,10 +388,33 @@ export class FaceTrackerService {
 
     if (this.mode === 'camera') {
       this.stepCamera(nowMs);
+      if (trackingBus.current.faceDetected) {
+        const screen = computePhysicalScreenMetrics(
+          Math.max(1, window.innerWidth),
+          Math.max(1, window.innerHeight),
+          this.calibration.screenPresetId
+        );
+        const strength = clamp(this.calibration.irisParallaxStrength ?? 0.55, 0, 1);
+        const eye = trackingBus.current.eye;
+        const iris = trackingBus.current.irisGaze;
+        const maxX = screen.screenW * 0.42;
+        const maxY = screen.screenH * 0.36;
+        trackingBus.current.effectiveEye = {
+          x: clamp(eye.x + iris.x * screen.screenW * 0.28 * strength, -maxX, maxX),
+          y: clamp(eye.y - iris.y * screen.screenH * 0.22 * strength, -maxY, maxY),
+          z: eye.z,
+        };
+      } else {
+        trackingBus.current.effectiveEye = { ...trackingBus.current.eye };
+      }
     } else if (this.mode === 'demo') {
       this.stepDemo(nowMs);
+      trackingBus.current.effectiveEye = { ...trackingBus.current.eye };
+      trackingBus.current.irisGaze = { ...trackingBus.current.gaze };
     } else {
       this.stepMouse(dtSec, nowMs);
+      trackingBus.current.effectiveEye = { ...trackingBus.current.eye };
+      trackingBus.current.irisGaze = { ...trackingBus.current.gaze };
     }
 
     trackingBus.current.gazeScreenPx.x =
@@ -427,6 +470,7 @@ export class FaceTrackerService {
         transformationMatrix: result.facialTransformationMatrixes?.[0],
         blendshapes: result.faceBlendshapes?.[0]?.categories,
         previousGaze: this.lastRawGaze,
+        previousIrisGaze: this.lastRawIrisGaze,
       }
     );
 
@@ -437,10 +481,12 @@ export class FaceTrackerService {
 
     const tsSec = safeTs / 1000;
     const smoothEye = this.eyeFilter.filter(estimate.eye, tsSec);
+    const smoothIris = this.irisFilter.filter(estimate.irisGaze, tsSec);
     const smoothGaze = this.gazeFilter.filter(estimate.gaze, tsSec);
 
     if (!estimate.isBlinking) {
       this.lastRawGaze = estimate.rawGaze;
+      this.lastRawIrisGaze = estimate.rawIrisGaze;
     }
 
     trackingBus.current.faceDetected = true;
@@ -450,6 +496,7 @@ export class FaceTrackerService {
       y: smoothEye.y,
       z: clamp(smoothEye.z, MIN_EYE_Z, MAX_EYE_Z),
     };
+    trackingBus.current.irisGaze = smoothIris;
     trackingBus.current.rawGaze = estimate.rawGaze;
     trackingBus.current.gaze = smoothGaze;
     trackingBus.current.yaw = estimate.yaw;
@@ -610,11 +657,32 @@ export class FaceTrackerService {
     }
 
     const video = this.videoEl;
-    if (this.showVideo && video && video.readyState >= 2) {
+    const hasVideo = Boolean(video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0);
+    const srcW = hasVideo && video ? video.videoWidth : w;
+    const srcH = hasVideo && video ? video.videoHeight : h;
+    const srcAspect = srcW / Math.max(1, srcH);
+    const dstAspect = w / Math.max(1, h);
+
+    // Aspect-preserving cover crop so portrait phone cameras never stretch face/eyes
+    let drawW = w;
+    let drawH = h;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (srcAspect > dstAspect) {
+      drawH = h;
+      drawW = h * srcAspect;
+      offsetX = (w - drawW) * 0.5;
+    } else {
+      drawW = w;
+      drawH = w / srcAspect;
+      offsetY = (h - drawH) * 0.5;
+    }
+
+    if (this.showVideo && hasVideo && video) {
       ctx.save();
       ctx.translate(w, 0);
       ctx.scale(-1, 1);
-      ctx.drawImage(video, 0, 0, w, h);
+      ctx.drawImage(video, offsetX, offsetY, drawW, drawH);
       ctx.restore();
       ctx.fillStyle = 'rgba(14, 15, 18, 0.28)';
       ctx.fillRect(0, 0, w, h);
@@ -623,12 +691,69 @@ export class FaceTrackerService {
       ctx.fillRect(0, 0, w, h);
     }
 
+    const drawIrisGauges = () => {
+      const iris = trackingBus.current.irisGaze;
+      const gy = h - 19;
+      const rx = 18;
+      const ry = 10;
+
+      // Subtle translucent strip for legibility over live video
+      ctx.fillStyle = 'rgba(12, 13, 16, 0.62)';
+      ctx.fillRect(0, h - 36, w, 36);
+
+      for (const cx of [29, w - 29]) {
+        ctx.strokeStyle = 'rgba(243, 239, 232, 0.44)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(cx, gy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Crosshair axes
+        ctx.strokeStyle = 'rgba(201, 156, 88, 0.24)';
+        ctx.beginPath();
+        ctx.moveTo(cx - rx + 3, gy);
+        ctx.lineTo(cx + rx - 3, gy);
+        ctx.moveTo(cx, gy - ry + 2);
+        ctx.lineTo(cx, gy + ry - 2);
+        ctx.stroke();
+
+        // Isolated iris pupil indicator
+        const px = cx + clamp(iris.x, -1, 1) * 11;
+        const py = gy + clamp(iris.y, -1, 1) * 5.8;
+        ctx.strokeStyle = '#c99c58';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#f3efe8';
+        ctx.beginPath();
+        ctx.arc(px, py, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = 'rgba(243, 239, 232, 0.62)';
+      ctx.font = '500 8.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('IRIS', w * 0.5, gy - 2);
+      ctx.fillStyle = 'rgba(201, 156, 88, 0.85)';
+      ctx.fillText(`${iris.x >= 0 ? '+' : ''}${iris.x.toFixed(1)} ${iris.y >= 0 ? '+' : ''}${iris.y.toFixed(1)}`, w * 0.5, gy + 8);
+      ctx.textAlign = 'left';
+    };
+
     if (!landmarks || landmarks.length < 468) {
-      ctx.fillStyle = 'rgba(243, 239, 232, 0.45)';
-      ctx.font = '500 11px "JetBrains Mono", monospace';
-      ctx.fillText('AWAITING FACE IN FRAME', 14, h * 0.5 + 4);
+      ctx.fillStyle = 'rgba(243, 239, 232, 0.52)';
+      ctx.font = '500 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('AWAITING FACE', w * 0.5, h * 0.44);
+      ctx.textAlign = 'left';
+      drawIrisGauges();
       return;
     }
+
+    const toPx = (pt: LandmarkLike) => ({
+      x: offsetX + (1 - pt.x) * drawW,
+      y: offsetY + pt.y * drawH,
+    });
 
     const drawPath = (indices: number[], stroke: string, lineWidth = 1.2) => {
       ctx.strokeStyle = stroke;
@@ -637,48 +762,50 @@ export class FaceTrackerService {
       indices.forEach((idx, i) => {
         const pt = landmarks[idx];
         if (!pt) return;
-        const px = (1 - pt.x) * w;
-        const py = pt.y * h;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+        const p = toPx(pt);
+        if (i === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
       });
       ctx.stroke();
     };
 
-    drawPath(FACE_OVAL_INDICES, 'rgba(243, 239, 232, 0.34)', 1.1);
-    drawPath(RIGHT_EYE_INDICES, 'rgba(243, 239, 232, 0.72)', 1.25);
-    drawPath(LEFT_EYE_INDICES, 'rgba(243, 239, 232, 0.72)', 1.25);
+    drawPath(FACE_OVAL_INDICES, 'rgba(243, 239, 232, 0.32)', 1.05);
+    drawPath(RIGHT_EYE_INDICES, 'rgba(243, 239, 232, 0.72)', 1.2);
+    drawPath(LEFT_EYE_INDICES, 'rgba(243, 239, 232, 0.72)', 1.2);
 
     const irisR = landmarks[468];
     const irisL = landmarks[473];
     for (const iris of [irisR, irisL]) {
       if (!iris) continue;
-      const ix = (1 - iris.x) * w;
-      const iy = iris.y * h;
+      const p = toPx(iris);
       ctx.strokeStyle = '#c99c58';
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.45;
       ctx.beginPath();
-      ctx.arc(ix, iy, 5, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, 4.6, 0, Math.PI * 2);
       ctx.stroke();
       ctx.fillStyle = '#f3efe8';
       ctx.beginPath();
-      ctx.arc(ix, iy, 1.6, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, 1.6, 0, Math.PI * 2);
       ctx.fill();
     }
 
     if (irisR && irisL) {
-      const midX = (1 - (irisR.x + irisL.x) * 0.5) * w;
-      const midY = (irisR.y + irisL.y) * 0.5 * h;
+      const pR = toPx(irisR);
+      const pL = toPx(irisL);
+      const midX = (pR.x + pL.x) * 0.5;
+      const midY = (pR.y + pL.y) * 0.5;
       ctx.strokeStyle = 'rgba(201, 156, 88, 0.75)';
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.35;
       ctx.beginPath();
       ctx.moveTo(midX, midY);
       ctx.lineTo(
-        midX + trackingBus.current.gaze.x * 52,
-        midY + trackingBus.current.gaze.y * 34
+        midX + trackingBus.current.gaze.x * 46,
+        midY + trackingBus.current.gaze.y * 30
       );
       ctx.stroke();
     }
+
+    drawIrisGauges();
   }
 
   dispose(): void {

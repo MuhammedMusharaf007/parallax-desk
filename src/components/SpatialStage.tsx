@@ -18,7 +18,7 @@ import { SoundscapeWidget } from './widgets/SoundscapeWidget';
 import { TrackingWidget } from './widgets/TrackingWidget';
 
 const DWELL_MS = 950;
-const RETICLE_CIRCUMFERENCE = 2 * Math.PI * 13;
+const RETICLE_CIRCUMFERENCE = 2 * Math.PI * 12;
 
 function renderWidgetBody(id: WindowId) {
   switch (id) {
@@ -115,6 +115,14 @@ export function SpatialStage() {
         const css = computeCssPerspective(state.effectiveEye, screen);
         stage.style.perspective = `${css.perspectivePx.toFixed(2)}px`;
         stage.style.perspectiveOrigin = `${css.originXPx.toFixed(2)}px ${css.originYPx.toFixed(2)}px`;
+
+        // 1b. Update eye-angle reactive holographic sheen (zero React re-renders)
+        const hx = Math.max(-1, Math.min(1, state.effectiveEye.x / Math.max(0.04, screen.screenW * 0.35)));
+        const hy = Math.max(-1, Math.min(1, state.effectiveEye.y / Math.max(0.04, screen.screenH * 0.35)));
+        const rootStyle = document.documentElement.style;
+        rootStyle.setProperty('--holo-angle', `${(128 + hx * 42 - hy * 28).toFixed(1)}deg`);
+        rootStyle.setProperty('--holo-x', `${(50 + hx * 38).toFixed(1)}%`);
+        rootStyle.setProperty('--holo-y', `${(50 - hy * 38).toFixed(1)}%`);
 
         if (mob.isMobile) {
           state.gazeTargetWindowId = mob.mobileActiveWindowId;
@@ -299,26 +307,30 @@ export function SpatialStage() {
       </div>
 
       <div ref={reticleRef} className="gaze-reticle" style={{ opacity: 0 }} aria-hidden="true">
-        <svg className="gaze-reticle-ring" viewBox="0 0 30 30">
+        <svg className="gaze-reticle-ring" viewBox="0 0 32 32">
           <circle
-            cx="15"
-            cy="15"
-            r="13"
+            cx="16"
+            cy="16"
+            r="12"
             fill="none"
-            stroke="var(--glass-border)"
-            strokeWidth="1.2"
+            stroke="rgba(var(--accent-rgb), 0.36)"
+            strokeWidth="1.1"
           />
+          <line x1="16" y1="0.5" x2="16" y2="4.2" stroke="var(--accent)" strokeWidth="1.2" strokeLinecap="round" />
+          <line x1="16" y1="27.8" x2="16" y2="31.5" stroke="var(--accent)" strokeWidth="1.2" strokeLinecap="round" />
+          <line x1="0.5" y1="16" x2="4.2" y2="16" stroke="var(--accent)" strokeWidth="1.2" strokeLinecap="round" />
+          <line x1="27.8" y1="16" x2="31.5" y2="16" stroke="var(--accent)" strokeWidth="1.2" strokeLinecap="round" />
           <circle
             ref={ringRef}
-            cx="15"
-            cy="15"
-            r="13"
+            cx="16"
+            cy="16"
+            r="12"
             fill="none"
             stroke="var(--accent)"
-            strokeWidth="1.8"
+            strokeWidth="1.9"
             strokeLinecap="round"
-            strokeDasharray={RETICLE_CIRCUMFERENCE}
-            strokeDashoffset={RETICLE_CIRCUMFERENCE}
+            strokeDasharray={2 * Math.PI * 12}
+            strokeDashoffset={2 * Math.PI * 12}
           />
         </svg>
         <span className="gaze-reticle-dot" />

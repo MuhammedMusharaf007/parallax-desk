@@ -14,9 +14,9 @@ const MOUNT_OPTIONS: Array<{ id: CameraMountPosition; label: string }> = [
 ];
 
 const THEME_OPTIONS: Array<{ id: ThemeId; label: string }> = [
-  { id: 'obsidian', label: 'Atelier Obsidian' },
-  { id: 'nordic', label: 'Nordic Studio' },
-  { id: 'observatory', label: 'Observatory Dusk' },
+  { id: 'obsidian', label: 'Holo Cyan' },
+  { id: 'nordic', label: 'Prism Light' },
+  { id: 'observatory', label: 'Solar Holo' },
 ];
 
 export function CalibrationModal() {

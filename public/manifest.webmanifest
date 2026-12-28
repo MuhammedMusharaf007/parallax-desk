@@ -4,8 +4,8 @@
   "description": "Face and eye-gaze tracked off-axis 3D spatial desktop.",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#121316",
-  "theme_color": "#121316",
+  "background_color": "#040a12",
+  "theme_color": "#040a12",
   "orientation": "any",
   "icons": [
     {

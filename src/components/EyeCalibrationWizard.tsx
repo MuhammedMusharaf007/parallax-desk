@@ -545,7 +545,7 @@ export function EyeCalibrationWizard() {
               cy="26"
               r={RING_RADIUS}
               fill="none"
-              stroke="rgba(243, 239, 232, 0.22)"
+              stroke="rgba(var(--accent-rgb), 0.24)"
               strokeWidth="2.5"
             />
             <circle
@@ -554,7 +554,7 @@ export function EyeCalibrationWizard() {
               cy="26"
               r={RING_RADIUS}
               fill="none"
-              stroke="#c99c58"
+              stroke="var(--accent)"
               strokeWidth="2.8"
               strokeLinecap="round"
               strokeDasharray={RING_CIRCUMFERENCE}

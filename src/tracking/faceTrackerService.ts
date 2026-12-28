@@ -34,6 +34,51 @@ const FACE_OVAL_INDICES = [
 const RIGHT_EYE_INDICES = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246, 33];
 const LEFT_EYE_INDICES = [362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398, 362];
 
+interface PreviewThemeColors {
+  bg: string;
+  stripBg: string;
+  accent: string;
+  accentRgb: string;
+  secondary: string;
+  text: string;
+  textRgb: string;
+}
+
+function getPreviewThemeColors(): PreviewThemeColors {
+  const theme = typeof document !== 'undefined' ? document.documentElement.dataset.theme : 'obsidian';
+  if (theme === 'observatory') {
+    return {
+      bg: 'rgba(5, 11, 20, 0.9)',
+      stripBg: 'rgba(4, 9, 17, 0.72)',
+      accent: '#f5b95b',
+      accentRgb: '245, 185, 91',
+      secondary: '#56d4ff',
+      text: '#f2f7fc',
+      textRgb: '242, 247, 252',
+    };
+  }
+  if (theme === 'nordic') {
+    return {
+      bg: 'rgba(219, 231, 240, 0.94)',
+      stripBg: 'rgba(232, 242, 249, 0.86)',
+      accent: '#0284c7',
+      accentRgb: '2, 132, 199',
+      secondary: '#0d9488',
+      text: '#0c1b29',
+      textRgb: '12, 27, 41',
+    };
+  }
+  return {
+    bg: 'rgba(4, 10, 18, 0.9)',
+    stripBg: 'rgba(3, 10, 18, 0.72)',
+    accent: '#38e8ff',
+    accentRgb: '56, 232, 255',
+    secondary: '#7cf6ff',
+    text: '#e8fbff',
+    textRgb: '232, 251, 255',
+  };
+}
+
 export class FaceTrackerService {
   private landmarker: FaceLandmarker | null = null;
   private videoEl: HTMLVideoElement | null = null;
@@ -640,13 +685,28 @@ export class FaceTrackerService {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const palette = getPreviewThemeColors();
     const w = canvas.width;
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle matte charcoal blueprint surface
-    ctx.fillStyle = 'rgba(18, 19, 22, 0.72)';
+    // Subtle holographic optical scanner surface
+    ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, w, h);
+
+    // Faint scanner grid lines
+    ctx.strokeStyle = `rgba(${palette.accentRgb}, 0.08)`;
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i += 1) {
+      const gx = (w / 4) * i;
+      const gy = (h / 4) * i;
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, h);
+      ctx.moveTo(0, gy);
+      ctx.lineTo(w, gy);
+      ctx.stroke();
+    }
 
     const screen = computePhysicalScreenMetrics(
       Math.max(1, window.innerWidth),
@@ -661,14 +721,14 @@ export class FaceTrackerService {
     const scale = clamp(neutralZ / Math.max(0.15, eye.z), 0.7, 1.35);
 
     // Minimalist wireframe head ellipse
-    ctx.strokeStyle = 'rgba(243, 239, 232, 0.24)';
+    ctx.strokeStyle = `rgba(${palette.textRgb}, 0.28)`;
     ctx.lineWidth = 1.1;
     ctx.beginPath();
     ctx.ellipse(cx, cy, 34 * scale, 45 * scale, trackingBus.current.roll, 0, Math.PI * 2);
     ctx.stroke();
 
     // Crosshair reference lines
-    ctx.strokeStyle = 'rgba(201, 156, 88, 0.16)';
+    ctx.strokeStyle = `rgba(${palette.accentRgb}, 0.24)`;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(w * 0.5, 12);
@@ -682,27 +742,27 @@ export class FaceTrackerService {
     const eyeY = cy - 6 * scale;
     for (const sign of [-1, 1]) {
       const ex = cx + sign * eyeSep;
-      ctx.strokeStyle = 'rgba(243, 239, 232, 0.48)';
+      ctx.strokeStyle = `rgba(${palette.textRgb}, 0.56)`;
       ctx.beginPath();
       ctx.ellipse(ex, eyeY, 8 * scale, 4.5 * scale, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = '#c99c58';
+      ctx.fillStyle = palette.accent;
       ctx.beginPath();
       ctx.arc(ex + gaze.x * 3.5 * scale, eyeY + gaze.y * 1.8 * scale, 2.3 * scale, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // Subtle gaze vector ray
-    ctx.strokeStyle = 'rgba(201, 156, 88, 0.55)';
-    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = `rgba(${palette.accentRgb}, 0.72)`;
+    ctx.lineWidth = 1.3;
     ctx.beginPath();
     ctx.moveTo(cx, eyeY);
     ctx.lineTo(cx + gaze.x * 58, eyeY + gaze.y * 38);
     ctx.stroke();
 
     // Mode tag
-    ctx.fillStyle = 'rgba(243, 239, 232, 0.54)';
+    ctx.fillStyle = `rgba(${palette.textRgb}, 0.68)`;
     ctx.font = '500 9.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     const isNarrow = window.innerWidth < 820;
@@ -734,6 +794,7 @@ export class FaceTrackerService {
       return;
     }
 
+    const palette = getPreviewThemeColors();
     const video = this.videoEl;
     const hasVideo = Boolean(video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0);
     const srcW = hasVideo && video ? video.videoWidth : w;
@@ -762,10 +823,10 @@ export class FaceTrackerService {
       ctx.scale(-1, 1);
       ctx.drawImage(video, offsetX, offsetY, drawW, drawH);
       ctx.restore();
-      ctx.fillStyle = 'rgba(14, 15, 18, 0.28)';
+      ctx.fillStyle = 'rgba(4, 12, 20, 0.28)';
       ctx.fillRect(0, 0, w, h);
     } else {
-      ctx.fillStyle = 'rgba(18, 19, 22, 0.85)';
+      ctx.fillStyle = palette.bg;
       ctx.fillRect(0, 0, w, h);
     }
 
@@ -776,18 +837,18 @@ export class FaceTrackerService {
       const ry = 10;
 
       // Subtle translucent strip for legibility over live video
-      ctx.fillStyle = 'rgba(12, 13, 16, 0.62)';
+      ctx.fillStyle = palette.stripBg;
       ctx.fillRect(0, h - 36, w, 36);
 
       for (const cx of [29, w - 29]) {
-        ctx.strokeStyle = 'rgba(243, 239, 232, 0.44)';
+        ctx.strokeStyle = `rgba(${palette.textRgb}, 0.48)`;
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.ellipse(cx, gy, rx, ry, 0, 0, Math.PI * 2);
         ctx.stroke();
 
         // Crosshair axes
-        ctx.strokeStyle = 'rgba(201, 156, 88, 0.24)';
+        ctx.strokeStyle = `rgba(${palette.accentRgb}, 0.34)`;
         ctx.beginPath();
         ctx.moveTo(cx - rx + 3, gy);
         ctx.lineTo(cx + rx - 3, gy);
@@ -798,28 +859,28 @@ export class FaceTrackerService {
         // Isolated iris pupil indicator
         const px = cx + clamp(iris.x, -1, 1) * 11;
         const py = gy + clamp(iris.y, -1, 1) * 5.8;
-        ctx.strokeStyle = '#c99c58';
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.arc(px, py, 3.6, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.fillStyle = '#f3efe8';
+        ctx.fillStyle = palette.secondary;
         ctx.beginPath();
         ctx.arc(px, py, 1.4, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      ctx.fillStyle = 'rgba(243, 239, 232, 0.62)';
+      ctx.fillStyle = `rgba(${palette.textRgb}, 0.68)`;
       ctx.font = '500 8.5px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillText('IRIS', w * 0.5, gy - 2);
-      ctx.fillStyle = 'rgba(201, 156, 88, 0.85)';
+      ctx.fillStyle = palette.accent;
       ctx.fillText(`${iris.x >= 0 ? '+' : ''}${iris.x.toFixed(1)} ${iris.y >= 0 ? '+' : ''}${iris.y.toFixed(1)}`, w * 0.5, gy + 8);
       ctx.textAlign = 'left';
     };
 
     if (!landmarks || landmarks.length < 468) {
-      ctx.fillStyle = 'rgba(243, 239, 232, 0.52)';
+      ctx.fillStyle = `rgba(${palette.textRgb}, 0.62)`;
       ctx.font = '500 10px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillText('AWAITING FACE', w * 0.5, h * 0.44);
@@ -847,21 +908,21 @@ export class FaceTrackerService {
       ctx.stroke();
     };
 
-    drawPath(FACE_OVAL_INDICES, 'rgba(243, 239, 232, 0.32)', 1.05);
-    drawPath(RIGHT_EYE_INDICES, 'rgba(243, 239, 232, 0.72)', 1.2);
-    drawPath(LEFT_EYE_INDICES, 'rgba(243, 239, 232, 0.72)', 1.2);
+    drawPath(FACE_OVAL_INDICES, `rgba(${palette.accentRgb}, 0.36)`, 1.05);
+    drawPath(RIGHT_EYE_INDICES, `rgba(${palette.textRgb}, 0.78)`, 1.2);
+    drawPath(LEFT_EYE_INDICES, `rgba(${palette.textRgb}, 0.78)`, 1.2);
 
     const irisR = landmarks[468];
     const irisL = landmarks[473];
     for (const iris of [irisR, irisL]) {
       if (!iris) continue;
       const p = toPx(iris);
-      ctx.strokeStyle = '#c99c58';
+      ctx.strokeStyle = palette.accent;
       ctx.lineWidth = 1.45;
       ctx.beginPath();
       ctx.arc(p.x, p.y, 4.6, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.fillStyle = '#f3efe8';
+      ctx.fillStyle = palette.secondary;
       ctx.beginPath();
       ctx.arc(p.x, p.y, 1.6, 0, Math.PI * 2);
       ctx.fill();
@@ -872,7 +933,7 @@ export class FaceTrackerService {
       const pL = toPx(irisL);
       const midX = (pR.x + pL.x) * 0.5;
       const midY = (pR.y + pL.y) * 0.5;
-      ctx.strokeStyle = 'rgba(201, 156, 88, 0.75)';
+      ctx.strokeStyle = `rgba(${palette.accentRgb}, 0.85)`;
       ctx.lineWidth = 1.35;
       ctx.beginPath();
       ctx.moveTo(midX, midY);

@@ -38,7 +38,7 @@
   pointer-events: none;
 }
 
-/* Floating Architectural Frosted-Glass Window */
+/* Floating Optical Holographic Projection Window */
 .spatial-window {
   position: absolute;
   left: 0;
@@ -46,11 +46,17 @@
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-lg);
-  background: var(--glass-bg);
+  background:
+    radial-gradient(
+      340px 240px at var(--holo-x) var(--holo-y),
+      rgba(var(--accent-rgb), 0.11),
+      transparent 72%
+    ),
+    var(--glass-bg);
   border: 1px solid var(--glass-border);
   box-shadow: var(--window-shadow), var(--glass-highlight);
-  backdrop-filter: blur(22px) saturate(1.22);
-  -webkit-backdrop-filter: blur(22px) saturate(1.22);
+  backdrop-filter: blur(22px) saturate(1.3);
+  -webkit-backdrop-filter: blur(22px) saturate(1.3);
   pointer-events: auto;
   transform-origin: center center;
   will-change: transform;
@@ -59,43 +65,101 @@
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
+/* Eye-angle reactive specular refraction sheen */
 .spatial-window::before {
   content: '';
   position: absolute;
   inset: 0;
   pointer-events: none;
   border-radius: inherit;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.065) 0%,
-    rgba(255, 255, 255, 0) 34%
-  );
+  z-index: 2;
+  background: var(--holo-sheen);
+}
+
+/* Ultra-fine optical scanlines + precision L-shaped corner brackets */
+.spatial-window::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  z-index: 3;
+  background:
+    /* Top-left corner bracket */
+    linear-gradient(var(--holo-bracket), var(--holo-bracket)) 6px 6px / 11px 1.5px no-repeat,
+    linear-gradient(var(--holo-bracket), var(--holo-bracket)) 6px 6px / 1.5px 11px no-repeat,
+    /* Top-right corner bracket */
+    linear-gradient(var(--holo-bracket), var(--holo-bracket)) calc(100% - 6px) 6px / 11px 1.5px no-repeat,
+    linear-gradient(var(--holo-bracket), var(--holo-bracket)) calc(100% - 6px) 6px / 1.5px 11px no-repeat,
+    /* Bottom-left corner bracket */
+    linear-gradient(var(--holo-bracket), var(--holo-bracket)) 6px calc(100% - 6px) / 11px 1.5px no-repeat,
+    linear-gradient(var(--holo-bracket), var(--holo-bracket)) 6px calc(100% - 6px) / 1.5px 11px no-repeat,
+    /* Bottom-right corner bracket */
+    linear-gradient(var(--holo-bracket), var(--holo-bracket)) calc(100% - 6px) calc(100% - 6px) / 11px 1.5px no-repeat,
+    linear-gradient(var(--holo-bracket), var(--holo-bracket)) calc(100% - 6px) calc(100% - 6px) / 1.5px 11px no-repeat,
+    /* Subtle 2px optical scanlines */
+    repeating-linear-gradient(
+      0deg,
+      transparent 0px,
+      transparent 2px,
+      var(--holo-scanline) 2px,
+      var(--holo-scanline) 3px
+    );
 }
 
 .spatial-window.is-focused {
-  background: var(--glass-bg-elevated);
+  background:
+    radial-gradient(
+      360px 260px at var(--holo-x) var(--holo-y),
+      rgba(var(--accent-rgb), 0.14),
+      transparent 72%
+    ),
+    var(--glass-bg-elevated);
   border-color: var(--glass-border-focus);
+  box-shadow: var(--window-shadow), var(--glass-highlight), var(--holo-glow);
 }
 
 .spatial-window.is-gazed {
-  border-color: rgba(201, 156, 88, 0.36);
+  border-color: var(--glass-border-focus);
+  box-shadow: var(--window-shadow), var(--glass-highlight), var(--holo-glow);
 }
 
 .spatial-window.is-dragging {
   cursor: grabbing;
   border-color: var(--glass-border-focus);
+  box-shadow: var(--window-shadow), var(--glass-highlight), var(--holo-glow);
 }
 
 .window-header {
+  position: relative;
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   height: 36px;
-  padding: 0 10px 0 13px;
+  padding: 0 11px 0 15px;
   border-bottom: 1px solid var(--divider);
+  background: linear-gradient(
+    90deg,
+    rgba(var(--accent-rgb), 0.09) 0%,
+    transparent 42%,
+    rgba(var(--accent-rgb), 0.04) 100%
+  );
   cursor: grab;
   flex-shrink: 0;
+}
+
+.window-header::after {
+  content: '';
+  position: absolute;
+  left: 14px;
+  bottom: -1px;
+  width: 34px;
+  height: 1.5px;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.72);
+  opacity: 0.75;
 }
 
 .spatial-window.is-mobile-card .window-header {
@@ -115,18 +179,23 @@
 }
 
 .window-title {
+  font-family: var(--font-display);
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: -0.005em;
+  letter-spacing: 0.015em;
   color: var(--text-primary);
   white-space: nowrap;
 }
 
 .window-depth-chip {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 500;
-  color: var(--text-muted);
+  padding: 1px 6px;
+  border-radius: 99px;
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
+  background: rgba(var(--accent-rgb), 0.09);
+  color: var(--accent);
   white-space: nowrap;
 }
 
@@ -149,6 +218,7 @@
 
 .window-body {
   position: relative;
+  z-index: 4;
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -157,7 +227,7 @@
   touch-action: pan-y;
 }
 
-/* Foreground Floating 3D Dock */
+/* Foreground Floating 3D Holographic Dock */
 .spatial-dock-anchor {
   position: absolute;
   left: 50%;
@@ -170,16 +240,17 @@
 }
 
 .spatial-dock {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 8px;
+  padding: 6px 9px;
   border-radius: var(--radius-lg);
-  background: var(--glass-bg-elevated);
+  background: var(--holo-sheen), var(--glass-bg-elevated);
   border: 1px solid var(--glass-border);
-  box-shadow: var(--window-shadow), var(--glass-highlight);
-  backdrop-filter: blur(24px) saturate(1.25);
-  -webkit-backdrop-filter: blur(24px) saturate(1.25);
+  box-shadow: var(--window-shadow), var(--glass-highlight), 0 0 22px -6px rgba(var(--accent-rgb), 0.26);
+  backdrop-filter: blur(24px) saturate(1.3);
+  -webkit-backdrop-filter: blur(24px) saturate(1.3);
 }
 
 .dock-item {
@@ -191,29 +262,35 @@
   height: 36px;
   border-radius: 10px;
   color: var(--text-secondary);
-  transition: transform var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+  transition:
+    transform var(--transition-fast),
+    background var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .dock-item:hover {
   transform: translateY(-4px) scale(1.06);
   background: var(--glass-bg-hover);
   color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.34), 0 0 14px rgba(var(--accent-rgb), 0.24);
 }
 
 .dock-item.is-open {
-  color: var(--text-primary);
+  color: var(--accent);
   background: var(--glass-bg-subtle);
 }
 
 .dock-item.is-open::after {
   content: '';
   position: absolute;
-  bottom: 3px;
+  bottom: 2px;
   left: 50%;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
+  width: 14px;
+  height: 2.5px;
+  border-radius: 99px;
   background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
   transform: translateX(-50%);
 }
 
@@ -226,6 +303,8 @@
   border-radius: 6px;
   background: var(--glass-bg-elevated);
   border: 1px solid var(--glass-border);
+  box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.2);
+  font-family: var(--font-display);
   font-size: 10.5px;
   font-weight: 500;
   color: var(--text-primary);
@@ -267,6 +346,7 @@
 
   .dock-item:hover {
     transform: none;
+    box-shadow: none;
   }
 
   .dock-tooltip {
@@ -274,15 +354,15 @@
   }
 }
 
-/* Eye-Gaze Focus Reticle (subtle optical crosshair) */
+/* Eye-Gaze Focus Reticle (holographic optical crosshair) */
 .gaze-reticle {
   position: fixed;
   left: 0;
   top: 0;
-  width: 30px;
-  height: 30px;
-  margin-left: -15px;
-  margin-top: -15px;
+  width: 32px;
+  height: 32px;
+  margin-left: -16px;
+  margin-top: -16px;
   pointer-events: none;
   z-index: 60;
   display: flex;
@@ -290,6 +370,7 @@
   justify-content: center;
   will-change: transform, opacity;
   transition: opacity 220ms ease;
+  filter: drop-shadow(0 0 6px rgba(var(--accent-rgb), 0.55));
 }
 
 .gaze-reticle-ring {
@@ -304,5 +385,6 @@
   height: 4px;
   border-radius: 50%;
   background: var(--accent);
-  opacity: 0.72;
+  box-shadow: 0 0 8px var(--accent);
+  opacity: 0.92;
 }

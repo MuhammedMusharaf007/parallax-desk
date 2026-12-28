@@ -6,9 +6,9 @@ import type { ThemeId } from '../../types/spatial';
 const PRESET_MINUTES = [25, 15, 5];
 
 const THEME_CHIPS: Array<{ id: ThemeId; label: string; swatch: string }> = [
-  { id: 'obsidian', label: 'Obsidian', swatch: '#2b241f' },
-  { id: 'nordic', label: 'Nordic', swatch: '#dfd8cb' },
-  { id: 'observatory', label: 'Slate', swatch: '#1c2b3a' },
+  { id: 'obsidian', label: 'Holo Cyan', swatch: '#38e8ff' },
+  { id: 'nordic', label: 'Prism Light', swatch: '#7dd3fc' },
+  { id: 'observatory', label: 'Solar Holo', swatch: '#f5b95b' },
 ];
 
 export function ChronoWidget() {

@@ -30,7 +30,12 @@ function configureTexture(canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1): 
   return tex;
 }
 
-function createPlasterTextures(baseHex: string, noiseHex: string): {
+function createPlasterTextures(
+  baseHex: string,
+  noiseHex: string,
+  accentHex: string,
+  isLight: boolean
+): {
   map: THREE.CanvasTexture;
   bump: THREE.CanvasTexture;
 } {
@@ -51,40 +56,77 @@ function createPlasterTextures(baseHex: string, noiseHex: string): {
   bCtx.fillRect(0, 0, size, size);
 
   const rand = seededRand(101);
-  // Subtle Venetian plaster trowel clouds
-  for (let i = 0; i < 420; i += 1) {
+  // Subtle optical carbon/titanium ambient sheen clouds
+  for (let i = 0; i < 160; i += 1) {
     const x = rand() * size;
     const y = rand() * size;
-    const r = 18 + rand() * 58;
-    const alpha = 0.015 + rand() * 0.035;
+    const r = 28 + rand() * 72;
     const grad = ctx.createRadialGradient(x, y, 2, x, y, r);
     grad.addColorStop(0, noiseHex);
     grad.addColorStop(1, 'transparent');
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = 0.045;
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
-
-    const tone = Math.round(115 + rand() * 26);
-    bCtx.globalAlpha = 0.08;
-    bCtx.fillStyle = `rgb(${tone},${tone},${tone})`;
-    bCtx.beginPath();
-    bCtx.arc(x, y, r * 0.75, 0, Math.PI * 2);
-    bCtx.fill();
   }
 
-  // Fine mineral grain
-  ctx.globalAlpha = 0.04;
-  bCtx.globalAlpha = 0.14;
-  for (let i = 0; i < 4000; i += 1) {
-    const x = rand() * size;
-    const y = rand() * size;
+  // Fine horizontal brushed micro-streaks
+  ctx.globalAlpha = isLight ? 0.035 : 0.05;
+  bCtx.globalAlpha = 0.09;
+  for (let y = 0; y < size; y += 2) {
     ctx.fillStyle = rand() > 0.5 ? '#ffffff' : '#000000';
-    ctx.fillRect(x, y, 1.5, 1.5);
-    bCtx.fillStyle = rand() > 0.5 ? '#a5a5a5' : '#585858';
-    bCtx.fillRect(x, y, 1.5, 1.5);
+    ctx.fillRect(0, y, size, 1);
+    const tone = Math.round(118 + rand() * 20);
+    bCtx.fillStyle = `rgb(${tone},${tone},${tone})`;
+    bCtx.fillRect(0, y, size, 1);
   }
+
+  // Subtle geometric panel seams
+  ctx.globalAlpha = isLight ? 0.14 : 0.18;
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(1, 1, size * 0.5 - 2, size * 0.5 - 2);
+  ctx.strokeRect(size * 0.5 + 1, 1, size * 0.5 - 2, size * 0.5 - 2);
+  ctx.strokeRect(1, size * 0.5 + 1, size * 0.5 - 2, size * 0.5 - 2);
+  ctx.strokeRect(size * 0.5 + 1, size * 0.5 + 1, size * 0.5 - 2, size * 0.5 - 2);
+
+  // Subtle faint inner sub-grid
+  ctx.globalAlpha = isLight ? 0.05 : 0.06;
+  for (let i = 1; i < 8; i += 1) {
+    const pos = (size / 8) * i;
+    ctx.beginPath();
+    ctx.moveTo(pos, 0);
+    ctx.lineTo(pos, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, pos);
+    ctx.lineTo(size, pos);
+    ctx.stroke();
+  }
+
+  // Subtle corner registration ticks
+  ctx.globalAlpha = isLight ? 0.25 : 0.34;
+  ctx.lineWidth = 1.6;
+  for (const [cx, cy] of [
+    [size * 0.5, size * 0.5],
+    [0, size * 0.5],
+    [size * 0.5, 0],
+  ]) {
+    ctx.beginPath();
+    ctx.moveTo(cx - 8, cy);
+    ctx.lineTo(cx + 8, cy);
+    ctx.moveTo(cx, cy - 8);
+    ctx.lineTo(cx, cy + 8);
+    ctx.stroke();
+  }
+
+  bCtx.globalAlpha = 0.32;
+  bCtx.strokeStyle = '#484848';
+  bCtx.lineWidth = 2;
+  bCtx.strokeRect(0, 0, size * 0.5, size * 0.5);
+  bCtx.strokeRect(size * 0.5, size * 0.5, size * 0.5, size * 0.5);
+
   ctx.globalAlpha = 1;
   bCtx.globalAlpha = 1;
 
@@ -98,6 +140,7 @@ function createWoodTextures(baseHex: string, grainHex: string): {
   map: THREE.CanvasTexture;
   bump: THREE.CanvasTexture;
 } {
+  // Sleek anodized metallic vertical ribs
   const size = 256;
   const colorCanvas = document.createElement('canvas');
   colorCanvas.width = size;
@@ -109,28 +152,29 @@ function createWoodTextures(baseHex: string, grainHex: string): {
   bumpCanvas.height = size;
   const bCtx = bumpCanvas.getContext('2d')!;
 
-  ctx.fillStyle = baseHex;
+  const grad = ctx.createLinearGradient(0, 0, size, 0);
+  grad.addColorStop(0, grainHex);
+  grad.addColorStop(0.5, baseHex);
+  grad.addColorStop(1, grainHex);
+  ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
+
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
 
   const rand = seededRand(202);
   for (let x = 0; x < size; x += 2) {
-    const alpha = 0.05 + rand() * 0.14;
-    ctx.strokeStyle = grainHex;
-    ctx.globalAlpha = alpha;
-    ctx.lineWidth = 1 + rand() * 2.2;
+    ctx.strokeStyle = rand() > 0.5 ? '#ffffff' : grainHex;
+    ctx.globalAlpha = 0.04 + rand() * 0.06;
+    ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(x, 0);
-    for (let y = 0; y <= size; y += 32) {
-      const wobble = Math.sin(y * 0.03 + x * 0.08) * 2.5 + (rand() - 0.5) * 1.5;
-      ctx.lineTo(x + wobble, y);
-    }
+    ctx.lineTo(x, size);
     ctx.stroke();
 
-    const tone = Math.round(98 + rand() * 58);
+    const tone = Math.round(112 + rand() * 32);
     bCtx.strokeStyle = `rgb(${tone},${tone},${tone})`;
-    bCtx.globalAlpha = 0.25;
+    bCtx.globalAlpha = 0.2;
     bCtx.beginPath();
     bCtx.moveTo(x, 0);
     bCtx.lineTo(x, size);
@@ -145,7 +189,13 @@ function createWoodTextures(baseHex: string, grainHex: string): {
   return { map, bump };
 }
 
-function createFloorTextures(baseHex: string, veinHex: string): {
+function createFloorTextures(
+  baseHex: string,
+  veinHex: string,
+  accentHex: string,
+  secondaryHex: string,
+  isLight: boolean
+): {
   map: THREE.CanvasTexture;
   bump: THREE.CanvasTexture;
 } {
@@ -165,49 +215,113 @@ function createFloorTextures(baseHex: string, veinHex: string): {
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
 
-  const rand = seededRand(303);
-  // Subtle honed limestone/basalt veining
-  for (let i = 0; i < 42; i += 1) {
-    ctx.strokeStyle = veinHex;
-    ctx.globalAlpha = 0.08 + rand() * 0.14;
-    ctx.lineWidth = 0.8 + rand() * 3.0;
-    let x = rand() * size;
-    let y = rand() * size;
+  // Perspective holographic depth grid
+  ctx.strokeStyle = veinHex;
+  ctx.globalAlpha = isLight ? 0.55 : 0.72;
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 12; i += 1) {
+    const pos = (size / 12) * i;
     ctx.beginPath();
-    ctx.moveTo(x, y);
-    for (let s = 0; s < 6; s += 1) {
-      x += (rand() - 0.5) * 90;
-      y += (rand() - 0.5) * 40;
-      ctx.lineTo(x, y);
-    }
+    ctx.moveTo(pos, 0);
+    ctx.lineTo(pos, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, pos);
+    ctx.lineTo(size, pos);
     ctx.stroke();
   }
 
-  // Subtle architectural tile seams (very understated)
-  ctx.globalAlpha = 0.22;
-  ctx.strokeStyle = veinHex;
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(0, 0, size * 0.5, size * 0.5);
-  ctx.strokeRect(size * 0.5, 0, size * 0.5, size * 0.5);
-  ctx.strokeRect(0, size * 0.5, size * 0.5, size * 0.5);
-  ctx.strokeRect(size * 0.5, size * 0.5, size * 0.5, size * 0.5);
+  // Luminous accent grid lines every 3 cells
+  ctx.strokeStyle = accentHex;
+  ctx.globalAlpha = isLight ? 0.22 : 0.28;
+  ctx.lineWidth = 1.4;
+  for (let i = 3; i < 12; i += 3) {
+    const pos = (size / 12) * i;
+    ctx.beginPath();
+    ctx.moveTo(pos, 0);
+    ctx.lineTo(pos, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, pos);
+    ctx.lineTo(size, pos);
+    ctx.stroke();
+  }
 
-  bCtx.globalAlpha = 0.35;
-  bCtx.strokeStyle = '#505050';
+  // Concentric holographic calibration rings centered behind the portal
+  const cx = size * 0.5;
+  const cy = size * 0.34;
+  const centerGlow = ctx.createRadialGradient(cx, cy, 8, cx, cy, 190);
+  centerGlow.addColorStop(0, accentHex);
+  centerGlow.addColorStop(0.42, secondaryHex);
+  centerGlow.addColorStop(1, 'transparent');
+  ctx.globalAlpha = isLight ? 0.14 : 0.22;
+  ctx.fillStyle = centerGlow;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 190, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (const [radius, lw, alpha, dash] of [
+    [48, 2.0, isLight ? 0.55 : 0.78, []],
+    [92, 1.4, isLight ? 0.38 : 0.54, [8, 6]],
+    [138, 1.2, isLight ? 0.28 : 0.4, []],
+    [186, 1.0, isLight ? 0.2 : 0.26, [3, 8]],
+  ] as const) {
+    ctx.save();
+    ctx.strokeStyle = accentHex;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = lw;
+    ctx.setLineDash([...dash]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Radial calibration ticks around main emitter ring
+  ctx.strokeStyle = accentHex;
+  ctx.globalAlpha = isLight ? 0.4 : 0.58;
+  ctx.lineWidth = 1.4;
+  for (let i = 0; i < 24; i += 1) {
+    const angle = (i / 24) * Math.PI * 2;
+    const inner = i % 3 === 0 ? 102 : 108;
+    const outer = i % 3 === 0 ? 120 : 115;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(angle) * inner, cy + Math.sin(angle) * inner);
+    ctx.lineTo(cx + Math.cos(angle) * outer, cy + Math.sin(angle) * outer);
+    ctx.stroke();
+  }
+
+  bCtx.globalAlpha = 0.26;
+  bCtx.strokeStyle = '#606060';
   bCtx.lineWidth = 2;
-  bCtx.strokeRect(0, 0, size * 0.5, size * 0.5);
-  bCtx.strokeRect(size * 0.5, size * 0.5, size * 0.5, size * 0.5);
+  bCtx.beginPath();
+  bCtx.arc(cx, cy, 48, 0, Math.PI * 2);
+  bCtx.stroke();
+  bCtx.beginPath();
+  bCtx.arc(cx, cy, 138, 0, Math.PI * 2);
+  bCtx.stroke();
 
   ctx.globalAlpha = 1;
   bCtx.globalAlpha = 1;
 
-  const map = configureTexture(colorCanvas, 2, 2);
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.wrapS = THREE.ClampToEdgeWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  map.anisotropy = 4;
   map.colorSpace = THREE.SRGBColorSpace;
-  const bump = configureTexture(bumpCanvas, 2, 2);
+  map.needsUpdate = true;
+
+  const bump = new THREE.CanvasTexture(bumpCanvas);
+  bump.wrapS = THREE.ClampToEdgeWrapping;
+  bump.wrapT = THREE.ClampToEdgeWrapping;
+  bump.anisotropy = 4;
+  bump.needsUpdate = true;
+
   return { map, bump };
 }
 
 function createSoftShadowSprite(): THREE.CanvasTexture {
+  // White radial mask so MeshBasicMaterial.color tints cleanly for both additive halos & dark shadows
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -216,14 +330,14 @@ function createSoftShadowSprite(): THREE.CanvasTexture {
   const grad = ctx.createRadialGradient(
     size * 0.5,
     size * 0.5,
-    size * 0.08,
+    size * 0.06,
     size * 0.5,
     size * 0.5,
     size * 0.5
   );
-  grad.addColorStop(0, 'rgba(0,0,0,0.92)');
-  grad.addColorStop(0.55, 'rgba(0,0,0,0.45)');
-  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0.42)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
@@ -232,9 +346,20 @@ function createSoftShadowSprite(): THREE.CanvasTexture {
 }
 
 export function buildThemeTextures(palette: SceneThemePalette): ThemeTextureSet {
-  const plaster = createPlasterTextures(palette.plasterBase, palette.plasterNoise);
+  const plaster = createPlasterTextures(
+    palette.plasterBase,
+    palette.plasterNoise,
+    palette.holoAccentHex,
+    palette.isLightTheme
+  );
   const wood = createWoodTextures(palette.slatBase, palette.slatGrain);
-  const floor = createFloorTextures(palette.floorBase, palette.floorVein);
+  const floor = createFloorTextures(
+    palette.floorBase,
+    palette.floorVein,
+    palette.holoAccentHex,
+    palette.holoSecondaryHex,
+    palette.isLightTheme
+  );
   const shadowSprite = createSoftShadowSprite();
 
   return {

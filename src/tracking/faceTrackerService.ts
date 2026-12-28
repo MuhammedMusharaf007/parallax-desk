@@ -18,7 +18,8 @@ import {
   estimateHeadAndGaze,
   type LandmarkLike,
 } from './headPoseEstimator';
-import { OneEuroFilter2D, OneEuroFilter3D } from './oneEuroFilter';
+import { OneEuroFilter3D, SaccadeAwareGazeFilter2D } from './oneEuroFilter';
+import { OpticalIrisRefiner } from './opticalIrisRefiner';
 import { trackingBus } from './trackingBus';
 
 const LOCAL_WASM_PATH = './mediapipe/wasm';
@@ -98,8 +99,9 @@ export class FaceTrackerService {
   private onCalibrationChange?: (cal: CalibrationConfig) => void;
 
   private readonly eyeFilter = new OneEuroFilter3D({ minCutoff: 1.15, beta: 0.08, dCutoff: 1.0 });
-  private readonly gazeFilter = new OneEuroFilter2D({ minCutoff: 1.1, beta: 0.65, dCutoff: 1.0 });
-  private readonly irisFilter = new OneEuroFilter2D({ minCutoff: 1.15, beta: 0.65, dCutoff: 1.0 });
+  private readonly gazeFilter = new SaccadeAwareGazeFilter2D({ minCutoff: 0.55, beta: 2.2, dCutoff: 2.2 });
+  private readonly irisFilter = new SaccadeAwareGazeFilter2D({ minCutoff: 0.6, beta: 2.2, dCutoff: 2.2 });
+  private readonly opticalRefiner = new OpticalIrisRefiner();
   private readonly mouseTargetEye: Vec3 = { x: 0, y: 0, z: getNeutralEyeZ(DEFAULT_CALIBRATION.screenPresetId) };
   private readonly mouseTargetGaze: Vec2 = { x: 0, y: 0 };
   private lastRawGaze: Vec2 = { x: 0, y: 0 };
@@ -110,10 +112,17 @@ export class FaceTrackerService {
     bsX: 0,
     bsY: 0,
     lidY: 0,
+    apertureY: 0,
     yaw: 0,
     pitch: 0,
   };
+  private lastRefinedIris: { right: Vec2 | null; left: Vec2 | null; confidence: number } = {
+    right: null,
+    left: null,
+    confidence: 0,
+  };
   private lastVideoTime = -1;
+  private filterMediaTsSec = 0;
   private lastVideoTimestamp = -1;
   private lastFrameMs = performance.now();
   private trackingFrames = 0;
@@ -152,6 +161,10 @@ export class FaceTrackerService {
               ? {
                   multiFeature: {
                     ...mf,
+                    ...(mf.version !== undefined ? { version: mf.version } : {}),
+                    ...(mf.nonlinearMode !== undefined ? { nonlinearMode: mf.nonlinearMode } : {}),
+                    ...(mf.featureDimsX !== undefined ? { featureDimsX: mf.featureDimsX } : {}),
+                    ...(mf.featureDimsY !== undefined ? { featureDimsY: mf.featureDimsY } : {}),
                     weightsX: [...mf.weightsX],
                     meansX: [...mf.meansX],
                     scalesX: [...mf.scalesX],
@@ -420,6 +433,9 @@ export class FaceTrackerService {
 
   private stopCameraStream(): void {
     this.lastVideoTime = -1;
+    this.filterMediaTsSec = 0;
+    this.lastRefinedIris = { right: null, left: null, confidence: 0 };
+    trackingBus.current.opticalIrisConfidence = 0;
     if (this.mediaStream) {
       this.mediaStream.getTracks().forEach((track) => track.stop());
       this.mediaStream = null;
@@ -548,10 +564,17 @@ export class FaceTrackerService {
     if (video.currentTime === this.lastVideoTime) {
       return;
     }
+    const prevVideoTime = this.lastVideoTime;
     this.lastVideoTime = video.currentTime;
 
     const safeTs = nowMs > this.lastVideoTimestamp ? nowMs : this.lastVideoTimestamp + 1;
     this.lastVideoTimestamp = safeTs;
+
+    if (prevVideoTime >= 0 && video.currentTime > prevVideoTime) {
+      this.filterMediaTsSec += clamp(video.currentTime - prevVideoTime, 1 / 120, 0.1);
+    } else {
+      this.filterMediaTsSec = safeTs / 1000;
+    }
 
     let result;
     try {
@@ -571,10 +594,24 @@ export class FaceTrackerService {
     const landmarks = result.faceLandmarks?.[0];
     if (!landmarks || landmarks.length < 468) {
       trackingBus.current.faceDetected = false;
+      trackingBus.current.opticalIrisConfidence = 0;
+      this.lastRefinedIris = { right: null, left: null, confidence: 0 };
       this.lastLandmarks = null;
       this.drawPreview(null);
       return;
     }
+
+    const blendshapes = result.faceBlendshapes?.[0]?.categories;
+    let blinkL = 0;
+    let blinkR = 0;
+    if (blendshapes) {
+      for (let i = 0; i < blendshapes.length; i += 1) {
+        if (blendshapes[i].categoryName === 'eyeBlinkLeft') blinkL = blendshapes[i].score;
+        else if (blendshapes[i].categoryName === 'eyeBlinkRight') blinkR = blendshapes[i].score;
+      }
+    }
+
+    const opticalIris = this.opticalRefiner.refine(video, landmarks, blinkL, blinkR);
 
     this.lastLandmarks = landmarks;
     const estimate = estimateHeadAndGaze(
@@ -584,20 +621,22 @@ export class FaceTrackerService {
       this.calibration,
       {
         transformationMatrix: result.facialTransformationMatrixes?.[0],
-        blendshapes: result.faceBlendshapes?.[0]?.categories,
+        blendshapes,
         previousGaze: this.lastRawGaze,
         previousIrisGaze: this.lastRawIrisGaze,
         previousFeatures: this.lastGazeFeatures,
+        opticalIris,
       }
     );
 
     if (!estimate) {
       trackingBus.current.faceDetected = false;
+      trackingBus.current.opticalIrisConfidence = 0;
       return;
     }
 
-    const tsSec = safeTs / 1000;
-    const smoothEye = this.eyeFilter.filter(estimate.eye, tsSec);
+    const tsSec = this.filterMediaTsSec;
+    const smoothEye = this.eyeFilter.filter(estimate.eye, safeTs / 1000);
     const smoothIris = this.irisFilter.filter(estimate.irisGaze, tsSec);
     const smoothGaze = this.gazeFilter.filter(estimate.gaze, tsSec);
 
@@ -607,7 +646,14 @@ export class FaceTrackerService {
       this.lastGazeFeatures = estimate.gazeFeatures;
     }
 
+    this.lastRefinedIris = {
+      right: estimate.refinedIrisR ?? null,
+      left: estimate.refinedIrisL ?? null,
+      confidence: estimate.opticalConfidence,
+    };
+
     trackingBus.current.faceDetected = true;
+    trackingBus.current.opticalIrisConfidence = estimate.opticalConfidence;
     trackingBus.current.cameraFrameSeq += 1;
     trackingBus.current.rawEye = estimate.rawEye;
     trackingBus.current.eye = {
@@ -889,7 +935,7 @@ export class FaceTrackerService {
       return;
     }
 
-    const toPx = (pt: LandmarkLike) => ({
+    const toPx = (pt: Vec2) => ({
       x: offsetX + (1 - pt.x) * drawW,
       y: offsetY + pt.y * drawH,
     });
@@ -912,11 +958,22 @@ export class FaceTrackerService {
     drawPath(RIGHT_EYE_INDICES, `rgba(${palette.textRgb}, 0.78)`, 1.2);
     drawPath(LEFT_EYE_INDICES, `rgba(${palette.textRgb}, 0.78)`, 1.2);
 
-    const irisR = landmarks[468];
-    const irisL = landmarks[473];
+    const irisR = this.lastRefinedIris.right ?? landmarks[468];
+    const irisL = this.lastRefinedIris.left ?? landmarks[473];
+    const hasOpticalLock = this.lastRefinedIris.confidence > 0.35;
     for (const iris of [irisR, irisL]) {
       if (!iris) continue;
       const p = toPx(iris);
+      if (hasOpticalLock) {
+        ctx.save();
+        ctx.strokeStyle = palette.secondary;
+        ctx.lineWidth = 0.9;
+        ctx.setLineDash([2.2, 2.2]);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 7.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.strokeStyle = palette.accent;
       ctx.lineWidth = 1.45;
       ctx.beginPath();
@@ -961,6 +1018,7 @@ export class FaceTrackerService {
     }
     this.detachPointerListeners();
     this.stopCameraStream();
+    this.opticalRefiner.dispose();
     if (this.landmarker) {
       try {
         this.landmarker.close();

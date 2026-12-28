@@ -76,17 +76,24 @@ export interface GazeFeatureVector {
   bsX: number;
   bsY: number;
   lidY: number;
+  /** Lower-lid-to-iris vertical gap normalized by eye width (optional for v2 compatibility). */
+  apertureY?: number;
   yaw: number;
   pitch: number;
 }
 
 export interface MultiFeatureGazeModel {
-  /** Standardized linear weights for screen X: [irisX, bsX, irisY, intercept] */
+  /** Model schema version (undefined/2 = v2 linear, 3 = v3 with apertureY & optional nonlinear quad terms). */
+  version?: number;
+  nonlinearMode?: 'none' | 'iris_quad' | 'bs_quad';
+  featureDimsX?: number;
+  featureDimsY?: number;
+  /** Standardized linear weights for screen X: [irisX, bsX, irisY, (...quad), intercept] */
   weightsX: number[];
   meansX: number[];
   scalesX: number[];
   lambdaX: number;
-  /** Standardized linear weights for screen Y: [irisY, bsY, lidY, irisX, intercept] */
+  /** Standardized linear weights for screen Y: [irisY, bsY, lidY, (apertureY), irisX, (...quad), intercept] */
   weightsY: number[];
   meansY: number[];
   scalesY: number[];
@@ -114,7 +121,7 @@ export interface GazeCalibrationMatrix {
   meanY?: number;
   scaleX?: number;
   scaleY?: number;
-  /** Optional multi-feature LOOCV ridge model (v2 calibration) */
+  /** Optional multi-feature LOOCV ridge model (v2 / v3 calibration) */
   multiFeature?: MultiFeatureGazeModel;
   loocvErrorX?: number;
   loocvErrorY?: number;
@@ -155,6 +162,8 @@ export interface TrackingState {
   rawGaze: Vec2;
   /** Uncalibrated multi-feature eye signal vector for LOOCV ridge calibration. */
   gazeFeatures: GazeFeatureVector;
+  /** Confidence (0..1) of the sub-pixel optical iris refiner on the live camera crop. */
+  opticalIrisConfidence: number;
   /** Monotonic sequence counter incremented on each processed camera frame with a valid face. */
   cameraFrameSeq: number;
   /** Estimated head yaw in radians (+looking right). */

@@ -519,3 +519,193 @@ test('estimateHeadAndGaze outputs synchronized gaze and irisGaze when multiFeatu
   assert.ok(Math.abs(live.gaze.x - testTarget.x) < 0.08, `Expected X=${testTarget.x}, got ${live.gaze.x}`);
   assert.ok(Math.abs(live.gaze.y - testTarget.y) < 0.08, `Expected Y=${testTarget.y}, got ${live.gaze.y}`);
 });
+
+test('pre-blink closure suppresses downward vertical gaze spike cleanly', () => {
+  const prevFeatures = {
+    irisX: 0,
+    irisY: -0.1,
+    bsX: 0,
+    bsY: -0.08,
+    lidY: -0.42,
+    apertureY: 0.45,
+    yaw: 0,
+    pitch: 0,
+  };
+  const spikeFace = buildSyntheticFace(0, 0, 1.0, 0, 0.75, 0.3);
+  const noHold = estimateHeadAndGaze(spikeFace, 640, 480, DEFAULT_CALIBRATION, {
+    blendshapes: [
+      { categoryName: 'eyeBlinkLeft', score: 0.05 },
+      { categoryName: 'eyeBlinkRight', score: 0.05 },
+      { categoryName: 'eyeLookDownLeft', score: 0.6 },
+      { categoryName: 'eyeLookDownRight', score: 0.6 },
+    ],
+    previousFeatures: prevFeatures,
+  });
+  const preBlink = estimateHeadAndGaze(spikeFace, 640, 480, DEFAULT_CALIBRATION, {
+    blendshapes: [
+      { categoryName: 'eyeBlinkLeft', score: 0.45 },
+      { categoryName: 'eyeBlinkRight', score: 0.45 },
+      { categoryName: 'eyeLookDownLeft', score: 0.6 },
+      { categoryName: 'eyeLookDownRight', score: 0.6 },
+    ],
+    previousFeatures: prevFeatures,
+  });
+  assert.ok(noHold && preBlink);
+  assert.equal(preBlink.isBlinking, false);
+  assert.ok(
+    preBlink.gazeFeatures.irisY < noHold.gazeFeatures.irisY * 0.5,
+    `Expected pre-blink hold to suppress irisY spike: preBlink=${preBlink.gazeFeatures.irisY}, noHold=${noHold.gazeFeatures.irisY}`
+  );
+  assert.ok(
+    preBlink.gazeFeatures.bsY < noHold.gazeFeatures.bsY * 0.5,
+    `Expected pre-blink hold to suppress bsY spike: preBlink=${preBlink.gazeFeatures.bsY}, noHold=${noHold.gazeFeatures.bsY}`
+  );
+});
+
+test('upper-eyelid occlusion of top limbus points does not pull irisY downward', () => {
+  const aspect = 640 / 480;
+  const buildWithLimbus = (topSquash: number) => {
+    const lms = buildSyntheticFace(0, 0, 1.0, 0, 0);
+    const rx = 0.008;
+    const ry = rx * aspect;
+    // Right eye ring: 469 horiz, 470 top, 471 horiz, 472 bottom
+    const rc = lms[468];
+    lms[469] = { x: rc.x + rx, y: rc.y, z: 0 };
+    lms[470] = { x: rc.x, y: rc.y - ry * topSquash, z: 0 };
+    lms[471] = { x: rc.x - rx, y: rc.y, z: 0 };
+    lms[472] = { x: rc.x, y: rc.y + ry, z: 0 };
+    // Left eye ring: 474 horiz, 475 top, 476 horiz, 477 bottom
+    const lc = lms[473];
+    lms[474] = { x: lc.x + rx, y: lc.y, z: 0 };
+    lms[475] = { x: lc.x, y: lc.y - ry * topSquash, z: 0 };
+    lms[476] = { x: lc.x - rx, y: lc.y, z: 0 };
+    lms[477] = { x: lc.x, y: lc.y + ry, z: 0 };
+    return lms;
+  };
+
+  const symmetric = estimateHeadAndGaze(buildWithLimbus(1.0), 640, 480, DEFAULT_CALIBRATION);
+  const occluded = estimateHeadAndGaze(buildWithLimbus(0.35), 640, 480, DEFAULT_CALIBRATION);
+  assert.ok(symmetric && occluded);
+  assert.ok(
+    Math.abs(occluded.gazeFeatures.irisY - symmetric.gazeFeatures.irisY) < 0.05,
+    `Expected occlusion-safe irisY, diff=${occluded.gazeFeatures.irisY - symmetric.gazeFeatures.irisY}`
+  );
+});
+
+test('asymmetric eye openness weights the open eye over a squinting eye', () => {
+  const lms = buildSyntheticFace(0, 0, 1.0, 0, 0);
+  const eyeW = 0.032;
+  // Right eye looks sharply image-left (+screen-right), left eye stays centered
+  lms[468] = { x: 0.5 - 0.055 - 0.8 * eyeW * 0.25, y: 0.5, z: 0 };
+  lms[473] = { x: 0.5 + 0.055, y: 0.5, z: 0 };
+
+  const bothOpen = estimateHeadAndGaze(lms, 640, 480, DEFAULT_CALIBRATION, {
+    blendshapes: [
+      { categoryName: 'eyeBlinkRight', score: 0.0 },
+      { categoryName: 'eyeBlinkLeft', score: 0.0 },
+    ],
+  });
+  const rightSquint = estimateHeadAndGaze(lms, 640, 480, DEFAULT_CALIBRATION, {
+    blendshapes: [
+      { categoryName: 'eyeBlinkRight', score: 0.52 },
+      { categoryName: 'eyeBlinkLeft', score: 0.0 },
+    ],
+  });
+  assert.ok(bothOpen && rightSquint);
+  assert.ok(
+    rightSquint.gazeFeatures.irisX < bothOpen.gazeFeatures.irisX * 0.65,
+    `Expected squinting right eye to be down-weighted: squint=${rightSquint.gazeFeatures.irisX}, open=${bothOpen.gazeFeatures.irisX}`
+  );
+});
+
+test('nonlinear LOOCV calibration fits curved 13-point phone gaze and preserves v2 model compatibility', () => {
+  const grid13 = [
+    ...GRID_9,
+    { x: -0.44, y: -0.42 },
+    { x: 0.44, y: -0.42 },
+    { x: 0.44, y: 0.42 },
+    { x: -0.44, y: 0.42 },
+  ];
+  const samples: MultiFeatureCalibrationSample[] = grid13.map((t) => ({
+    targetScreenNorm: t,
+    features: {
+      // Realistic ~15-20% spherical/keystone curvature mapped from iris coordinates
+      irisX: t.x * 0.45 + t.x * t.y * 0.06 + (t.y * t.y - 0.35) * 0.07,
+      irisY: t.y * 0.38 + (t.x * t.x - 0.35) * 0.08 - t.x * t.y * 0.05,
+      bsX: 0,
+      bsY: 0,
+      lidY: 0,
+      apertureY: 0,
+      yaw: 0,
+      pitch: 0,
+    },
+  }));
+
+  const model = fitMultiFeatureGazeCalibration(samples);
+  assert.ok(model && model.multiFeature);
+  assert.equal(model.multiFeature.version, 3);
+  assert.equal(model.multiFeature.nonlinearMode, 'iris_quad');
+  assert.ok(
+    model.residual < 0.06,
+    `Expected nonlinear LOOCV residual < 0.06, got ${model.residual}`
+  );
+
+  // Legacy v2 model without version, nonlinearMode, or apertureY still applies cleanly
+  const legacyV2 = {
+    ax: 1,
+    bx: 0,
+    cx: 0,
+    ay: 0,
+    by: 1,
+    cy: 0,
+    residual: 0.02,
+    samplesCount: 9,
+    calibratedAt: 1000,
+    multiFeature: {
+      weightsX: [0.8, 0, 0, 0.05],
+      meansX: [0, 0, 0],
+      scalesX: [0.5, 0.5, 0.5],
+      lambdaX: 0.1,
+      weightsY: [0.7, 0, 0, 0, -0.05],
+      meansY: [0, 0, 0, 0],
+      scalesY: [0.5, 0.5, 0.5, 0.5],
+      lambdaY: 0.1,
+    },
+  };
+  const v2Out = applyMultiFeatureGazeCalibration(
+    { irisX: 0.25, irisY: -0.25, bsX: 0, bsY: 0, lidY: 0, yaw: 0, pitch: 0 },
+    legacyV2
+  );
+  assert.ok(v2Out);
+  assert.ok(Math.abs(v2Out.x - 0.45) < 1e-6);
+  assert.ok(Math.abs(v2Out.y - -0.4) < 1e-6);
+});
+
+test('bounded optical iris fusion sharpens irisGaze while rejecting rogue out-of-eye outliers', () => {
+  const lms = buildSyntheticFace(0, 0, 1.0, 0, 0);
+  const base = estimateHeadAndGaze(lms, 640, 480, DEFAULT_CALIBRATION);
+  assert.ok(base);
+
+  // Valid slight image-left shift (+screen-right) with high optical confidence
+  const sharpened = estimateHeadAndGaze(lms, 640, 480, DEFAULT_CALIBRATION, {
+    opticalIris: {
+      right: { x: lms[468].x - 0.003, y: lms[468].y, confidence: 0.9 },
+      left: { x: lms[473].x - 0.003, y: lms[473].y, confidence: 0.9 },
+    },
+  });
+  assert.ok(sharpened);
+  assert.ok(sharpened.opticalConfidence > 0.85);
+  assert.ok(sharpened.irisGaze.x > base.irisGaze.x + 0.15);
+
+  // Rogue out-of-eye outlier far from eye corners must be completely ignored
+  const rogue = estimateHeadAndGaze(lms, 640, 480, DEFAULT_CALIBRATION, {
+    opticalIris: {
+      right: { x: 0.95, y: 0.95, confidence: 1.0 },
+      left: { x: 0.02, y: 0.02, confidence: 1.0 },
+    },
+  });
+  assert.ok(rogue);
+  assert.equal(rogue.opticalConfidence, 0);
+  assert.ok(Math.abs(rogue.irisGaze.x - base.irisGaze.x) < 1e-9);
+  assert.ok(Math.abs(rogue.irisGaze.y - base.irisGaze.y) < 1e-9);
+});

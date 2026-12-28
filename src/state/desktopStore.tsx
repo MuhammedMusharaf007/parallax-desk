@@ -26,7 +26,7 @@ import {
 import { DEFAULT_WINDOWS_SHORTCUTS } from './defaultShortcuts';
 
 const STORAGE_KEY = 'parallaxdesk.state.v1';
-const CALIBRATION_ONBOARDING_VERSION = 2;
+const CALIBRATION_ONBOARDING_VERSION = 3;
 
 const DEFAULT_NOTES: NoteItem[] = [
   {
@@ -37,7 +37,7 @@ const DEFAULT_NOTES: NoteItem[] = [
     checklist: [
       { id: 'c1', text: 'Try Demo Orbit or move your mouse', done: true },
       { id: 'c2', text: 'Enable Camera for live face tracking', done: false },
-      { id: 'c3', text: 'Run 9-point eye-gaze calibration', done: false },
+      { id: 'c3', text: 'Run 13-point eye-gaze calibration', done: false },
       { id: 'c4', text: 'Pin favorite Windows apps to the 3D dock', done: false },
     ],
     updatedAt: Date.now(),
@@ -457,7 +457,7 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
   });
   const initialOnboardingDone = Boolean(
     (persisted.calibrationOnboardingVersion ?? 0) >= CALIBRATION_ONBOARDING_VERSION ||
-      persisted.calibration?.gazeCalibration?.multiFeature
+      persisted.calibration?.gazeCalibration?.multiFeature?.version === 3
   );
   const [calibrationOnboardingDone, setCalibrationOnboardingDone] =
     useState<boolean>(initialOnboardingDone);

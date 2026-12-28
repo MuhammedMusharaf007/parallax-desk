@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { OneEuroFilter, OneEuroFilter3D } from './oneEuroFilter.ts';
+import { OneEuroFilter, OneEuroFilter3D, SaccadeAwareGazeFilter2D } from './oneEuroFilter.ts';
 
 test('OneEuroFilter significantly reduces high-frequency jitter while staying finite', () => {
   const filter = new OneEuroFilter({ minCutoff: 0.8, beta: 0.02, dCutoff: 1.0 });
@@ -56,4 +56,27 @@ test('OneEuroFilter3D resets cleanly and handles NaN inputs', () => {
   assert.equal(vReset.x, 0);
   assert.equal(vReset.y, 0);
   assert.ok(Math.abs(vReset.z - 0.6) < 1e-12);
+});
+
+test('SaccadeAwareGazeFilter2D damps micro-jitter, rejects 1-frame glitches, and snaps on sustained saccades', () => {
+  const filter = new SaccadeAwareGazeFilter2D();
+  assert.deepEqual(filter.filter({ x: 0, y: 0 }, 0), { x: 0, y: 0 });
+
+  // 1. Tight fixation lock under micro-jitter (< 0.015)
+  const jitterOut = filter.filter({ x: 0.01, y: -0.008 }, 1 / 30);
+  assert.ok(Math.abs(jitterOut.x) < 0.003, `Expected strong micro-jitter damping, got ${jitterOut.x}`);
+  assert.ok(Math.abs(jitterOut.y) < 0.003, `Expected strong micro-jitter damping, got ${jitterOut.y}`);
+
+  // 2. Single-frame landmark glitch gets heavily damped and recovers cleanly
+  filter.reset({ x: 0, y: 0 }, 1.0);
+  const glitchOut = filter.filter({ x: 0.75, y: 0 }, 1.033);
+  assert.ok(glitchOut.x < 0.3, `Expected 1-frame glitch damping < 0.3, got ${glitchOut.x}`);
+  const recovered = filter.filter({ x: 0, y: 0 }, 1.066);
+  assert.ok(recovered.x < 0.2, `Expected quick recovery after 1-frame glitch, got ${recovered.x}`);
+
+  // 3. Sustained 2-frame saccade snaps fast toward target
+  filter.reset({ x: 0, y: 0 }, 2.0);
+  filter.filter({ x: 0.8, y: 0 }, 2.033);
+  const snapped = filter.filter({ x: 0.82, y: 0 }, 2.066);
+  assert.ok(snapped.x > 0.68, `Expected fast 2-frame saccade snap > 0.68, got ${snapped.x}`);
 });

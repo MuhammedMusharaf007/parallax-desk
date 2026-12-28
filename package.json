@@ -10,7 +10,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "tsx --test src/math/offAxisProjection.test.ts src/tracking/oneEuroFilter.test.ts src/tracking/headPoseEstimator.test.ts",
+    "test": "tsx --test src/math/offAxisProjection.test.ts src/tracking/oneEuroFilter.test.ts src/tracking/headPoseEstimator.test.ts src/tracking/opticalIrisRefiner.test.ts",
     "setup:mediapipe": "node scripts/setup-mediapipe.mjs",
     "generate:icon": "node scripts/generate-icon.mjs",
     "electron:dev": "node scripts/electron-dev.mjs",

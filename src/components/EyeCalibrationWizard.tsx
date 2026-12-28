@@ -12,7 +12,7 @@ import { trackingBus } from '../tracking/trackingBus';
 import type { GazeFeatureVector, TrackingState, Vec3 } from '../types/spatial';
 
 type WizardPhase = 'intro' | 'calibrating' | 'verify';
-type PauseReason = 'ok' | 'no-face' | 'blink' | 'unstable';
+type PauseReason = 'ok' | 'no-face' | 'blink' | 'unstable' | 'head-moved';
 
 interface CalibrationPoint {
   id: string;
@@ -24,14 +24,19 @@ interface CalibrationPoint {
 
 const CALIBRATION_POINTS: CalibrationPoint[] = [
   { id: 'center', label: 'Center', normX: 0, normY: 0 },
-  { id: 'tl', label: 'Top Left', normX: -0.8, normY: -0.78 },
+  { id: 'tl', label: 'Top Left', normX: -0.82, normY: -0.78 },
   { id: 'tc', label: 'Top Center', normX: 0, normY: -0.78 },
-  { id: 'tr', label: 'Top Right', normX: 0.8, normY: -0.78 },
-  { id: 'mr', label: 'Middle Right', normX: 0.8, normY: 0 },
-  { id: 'br', label: 'Bottom Right', normX: 0.8, normY: 0.78 },
+  { id: 'tr', label: 'Top Right', normX: 0.82, normY: -0.78 },
+  { id: 'mr', label: 'Middle Right', normX: 0.82, normY: 0 },
+  { id: 'br', label: 'Bottom Right', normX: 0.82, normY: 0.78 },
   { id: 'bc', label: 'Bottom Center', normX: 0, normY: 0.78 },
-  { id: 'bl', label: 'Bottom Left', normX: -0.8, normY: 0.78 },
-  { id: 'ml', label: 'Middle Left', normX: -0.8, normY: 0 },
+  { id: 'bl', label: 'Bottom Left', normX: -0.82, normY: 0.78 },
+  { id: 'ml', label: 'Middle Left', normX: -0.82, normY: 0 },
+  // 4 inner-quadrant mid-screen points for nonlinear spherical/keystone LOOCV fit
+  { id: 'q-tl', label: 'Inner Top Left', normX: -0.44, normY: -0.42 },
+  { id: 'q-tr', label: 'Inner Top Right', normX: 0.44, normY: -0.42 },
+  { id: 'q-br', label: 'Inner Bottom Right', normX: 0.44, normY: 0.42 },
+  { id: 'q-bl', label: 'Inner Bottom Left', normX: -0.44, normY: 0.42 },
 ];
 
 const VERIFY_MARKERS: CalibrationPoint[] = [
@@ -43,11 +48,11 @@ const VERIFY_MARKERS: CalibrationPoint[] = [
 
 const RING_RADIUS = 21;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
-const SETTLE_MS = 750;
-const MIN_CAPTURE_MS = 650;
-const TARGET_SAMPLES = 16;
-const MANUAL_MIN_SAMPLES = 8;
-const MANUAL_MIN_MS = 250;
+const SETTLE_MS = 650;
+const MIN_CAPTURE_MS = 520;
+const TARGET_SAMPLES = 14;
+const MANUAL_MIN_SAMPLES = 7;
+const MANUAL_MIN_MS = 220;
 
 const REFINE_SETTLE_MS = 450;
 const REFINE_MIN_MS = 500;
@@ -65,11 +70,14 @@ interface VerifyStats {
 }
 
 function isJumpUnstable(f: GazeFeatureVector, prev: GazeFeatureVector): boolean {
+  const prevAp = prev.apertureY ?? 0;
+  const curAp = f.apertureY ?? 0;
   return (
-    Math.abs(f.irisX - prev.irisX) > 0.35 ||
-    Math.abs(f.irisY - prev.irisY) > 0.35 ||
-    Math.abs(f.bsX - prev.bsX) > 0.35 ||
-    Math.abs(f.bsY - prev.bsY) > 0.35
+    Math.abs(f.irisX - prev.irisX) > 0.18 ||
+    Math.abs(f.irisY - prev.irisY) > 0.18 ||
+    Math.abs(f.bsX - prev.bsX) > 0.18 ||
+    Math.abs(f.bsY - prev.bsY) > 0.18 ||
+    Math.abs(curAp - prevAp) > 0.18
   );
 }
 
@@ -104,6 +112,7 @@ export function EyeCalibrationWizard() {
   const verifyHitsRef = useRef<Set<string>>(new Set());
   const collectedRef = useRef<CapturedPoint[]>([]);
   const capturedSamplesRef = useRef<MultiFeatureCalibrationSample[]>([]);
+  const calHeadRef = useRef<{ yaw: number; pitch: number } | null>(null);
   const manualAdvanceRef = useRef<() => void>(() => {});
 
   // Reset wizard state cleanly whenever opened
@@ -119,6 +128,7 @@ export function EyeCalibrationWizard() {
     setPauseReason('ok');
     collectedRef.current = [];
     capturedSamplesRef.current = [];
+    calHeadRef.current = null;
     verifyHitsRef.current = new Set();
   }, [gazeWizardOpen]);
 
@@ -147,6 +157,7 @@ export function EyeCalibrationWizard() {
     setIsSettling(true);
     collectedRef.current = [];
     capturedSamplesRef.current = [];
+    calHeadRef.current = null;
     setStepIndex(0);
     setPhase('calibrating');
   }, []);
@@ -233,6 +244,7 @@ export function EyeCalibrationWizard() {
     let finished = false;
     let lastPause: PauseReason = 'ok';
     let lastSettling = true;
+    let blinkRecoveryFrames = 0;
     let prevFeat: GazeFeatureVector | null = null;
     const featBuf: GazeFeatureVector[] = [];
     const eyeBuf: Vec3[] = [];
@@ -276,25 +288,39 @@ export function EyeCalibrationWizard() {
 
       const bus = trackingBus.current;
       if (settled && captureStartMs !== null) {
+        const isBlinkRisk = bus.isBlinking || bus.blinkLeft > 0.28 || bus.blinkRight > 0.28;
+        const headDrifted =
+          stepIndex > 0 &&
+          calHeadRef.current !== null &&
+          (Math.abs(bus.yaw - calHeadRef.current.yaw) > 0.175 ||
+            Math.abs(bus.pitch - calHeadRef.current.pitch) > 0.175);
+
         if (!bus.faceDetected) {
           setPauseSafe('no-face');
-        } else if (bus.isBlinking) {
+        } else if (isBlinkRisk) {
+          blinkRecoveryFrames = 2;
           setPauseSafe('blink');
+        } else if (headDrifted) {
+          setPauseSafe('head-moved');
         } else if (bus.cameraFrameSeq !== lastSeq) {
           lastSeq = bus.cameraFrameSeq;
-          const f = bus.gazeFeatures;
-          if (prevFeat && isJumpUnstable(f, prevFeat)) {
-            setPauseSafe('unstable');
-            if (featBuf.length < 4) {
+          if (blinkRecoveryFrames > 0) {
+            blinkRecoveryFrames -= 1;
+            setPauseSafe('blink');
+          } else {
+            const f = bus.gazeFeatures;
+            if (prevFeat && isJumpUnstable(f, prevFeat)) {
+              setPauseSafe('unstable');
+              // Flush entire buffer on jump so pre-saccade and post-saccade samples never mix
               featBuf.length = 0;
               eyeBuf.length = 0;
+            } else {
+              setPauseSafe('ok');
+              featBuf.push({ ...f });
+              eyeBuf.push({ x: bus.rawEye.x, y: bus.rawEye.y, z: bus.rawEye.z });
             }
-          } else {
-            setPauseSafe('ok');
-            featBuf.push({ ...f });
-            eyeBuf.push({ x: bus.rawEye.x, y: bus.rawEye.y, z: bus.rawEye.z });
+            prevFeat = { ...f };
           }
-          prevFeat = { ...f };
         }
 
         const elapsed = nowMs - captureStartMs;
@@ -321,6 +347,9 @@ export function EyeCalibrationWizard() {
             return;
           }
 
+          if (stepIndex === 0) {
+            calHeadRef.current = { yaw: avgFeatures.yaw, pitch: avgFeatures.pitch };
+          }
           collectedRef.current[stepIndex] = { features: avgFeatures, eye: avgEye };
           if (stepIndex + 1 < CALIBRATION_POINTS.length) {
             setStepIndex(stepIndex + 1);
@@ -344,7 +373,7 @@ export function EyeCalibrationWizard() {
     };
   }, [gazeWizardOpen, phase, stepIndex, finalizeCalibration]);
 
-  // Quick 12-frame one-tap corner refinement inside verify phase
+  // Quick 12-frame one-tap in-place corner refinement inside verify phase
   useEffect(() => {
     if (!gazeWizardOpen || phase !== 'verify' || !refiningMarkerId) return;
     const marker = VERIFY_MARKERS.find((m) => m.id === refiningMarkerId);
@@ -356,6 +385,7 @@ export function EyeCalibrationWizard() {
     const startMs = performance.now();
     let captureStartMs: number | null = null;
     let lastSeq = trackingBus.current.cameraFrameSeq;
+    let blinkRecoveryFrames = 0;
     let prevFeat: GazeFeatureVector | null = null;
     let finished = false;
     const featBuf: GazeFeatureVector[] = [];
@@ -369,16 +399,23 @@ export function EyeCalibrationWizard() {
       }
 
       const bus = trackingBus.current;
-      if (settled && captureStartMs !== null && bus.faceDetected && !bus.isBlinking) {
-        if (bus.cameraFrameSeq !== lastSeq) {
+      const isBlinkRisk = bus.isBlinking || bus.blinkLeft > 0.28 || bus.blinkRight > 0.28;
+      if (settled && captureStartMs !== null && bus.faceDetected) {
+        if (isBlinkRisk) {
+          blinkRecoveryFrames = 2;
+        } else if (bus.cameraFrameSeq !== lastSeq) {
           lastSeq = bus.cameraFrameSeq;
-          const f = bus.gazeFeatures;
-          if (prevFeat && isJumpUnstable(f, prevFeat)) {
-            if (featBuf.length < 3) featBuf.length = 0;
+          if (blinkRecoveryFrames > 0) {
+            blinkRecoveryFrames -= 1;
           } else {
-            featBuf.push({ ...f });
+            const f = bus.gazeFeatures;
+            if (prevFeat && isJumpUnstable(f, prevFeat)) {
+              featBuf.length = 0;
+            } else {
+              featBuf.push({ ...f });
+            }
+            prevFeat = { ...f };
           }
-          prevFeat = { ...f };
         }
 
         const elapsed = nowMs - captureStartMs;
@@ -386,8 +423,12 @@ export function EyeCalibrationWizard() {
           finished = true;
           const avgFeat = computeTrimmedMeanFeatures(featBuf);
           if (avgFeat) {
+            // True in-place corner replacement so stale samples never dilute the refined corner
+            const keptSamples = capturedSamplesRef.current.filter(
+              (s) => Math.hypot(s.targetScreenNorm.x - marker.normX, s.targetScreenNorm.y - marker.normY) >= 0.18
+            );
             const nextSamples = [
-              ...capturedSamplesRef.current,
+              ...keptSamples,
               { features: avgFeat, targetScreenNorm: { x: marker.normX, y: marker.normY } },
             ];
             const refit = fitMultiFeatureGazeCalibration(nextSamples);
@@ -483,6 +524,7 @@ export function EyeCalibrationWizard() {
       : 'Hold gaze steady — keep head still';
     if (pauseReason === 'no-face') subText = 'Face lost — center your face in view';
     else if (pauseReason === 'blink') subText = 'Blink paused — hold eyes open';
+    else if (pauseReason === 'head-moved') subText = 'Keep head still — move eyes only';
     else if (pauseReason === 'unstable') subText = 'Hold eyes steady on dot…';
 
     return (
@@ -490,7 +532,7 @@ export function EyeCalibrationWizard() {
         className="gaze-cal-overlay"
         role="dialog"
         aria-modal="true"
-        aria-label="9-point eye-gaze calibration"
+        aria-label="13-point eye-gaze calibration"
       >
         <div className={`cal-hud-bar ${hudPositionClass}`}>
           <div className="cal-hud-meta">
@@ -677,9 +719,14 @@ export function EyeCalibrationWizard() {
       'Camera unavailable — check permissions or continue without camera.';
     statusTone = 'warn';
   } else if (cameraReady) {
+    const hasOpt = telemetry.opticalIrisConfidence > 0.35;
     statusText = pendingAutoStart
-      ? 'Face & irises locked — starting calibration…'
-      : 'Face & irises locked — ready to calibrate.';
+      ? hasOpt
+        ? 'Face & sub-pixel iris lock active — starting calibration…'
+        : 'Face & irises locked — starting calibration…'
+      : hasOpt
+        ? 'Face & sub-pixel iris lock active — ready to calibrate.'
+        : 'Face & irises locked — ready to calibrate.';
     statusTone = 'ok';
   } else if (cameraLoading) {
     statusText = 'Loading face & iris tracker…';
@@ -701,8 +748,8 @@ export function EyeCalibrationWizard() {
         </span>
         <h2 className="cal-wizard-title">Map Your Eyes to the Screen</h2>
         <p className="cal-wizard-desc">
-          Follow 9 points with your eyes while keeping your head relaxed so ParallaxDesk knows
-          exactly where you are looking.
+          Follow 13 points with your eyes while keeping your head relaxed so ParallaxDesk maps
+          both center and corner gaze accurately.
         </p>
 
         <div className="cal-wizard-preview-row">
@@ -746,7 +793,7 @@ export function EyeCalibrationWizard() {
                   onClick={startCalibrationRun}
                 >
                   <Crosshair size={13} />
-                  {fitError ? 'Try Again' : 'Start 9-Point Calibration'}
+                  {fitError ? 'Try Again' : 'Start 13-Point Calibration'}
                 </button>
               ) : (
                 <button

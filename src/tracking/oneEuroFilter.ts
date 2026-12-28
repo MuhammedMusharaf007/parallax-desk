@@ -125,3 +125,115 @@ export class OneEuroFilter3D {
     this.fz.reset(initial?.z, timestampSec);
   }
 }
+
+export interface SaccadeAwareOptions extends OneEuroOptions {
+  saccadeThreshold?: number;
+  microJitterRadius?: number;
+  microJitterDamping?: number;
+  snapBlend?: number;
+  glitchBlend?: number;
+}
+
+/**
+ * Fixation-locked gaze stabilizer:
+ * - Damps micro-jitter aggressively while staring at a single target
+ * - Suppresses single-frame landmark glitches
+ * - Snaps quickly once a 2-frame sustained eye saccade is confirmed
+ */
+export class SaccadeAwareGazeFilter2D {
+  private readonly euro: OneEuroFilter2D;
+  private readonly saccadeThreshold: number;
+  private readonly microJitterRadius: number;
+  private readonly microJitterDamping: number;
+  private readonly snapBlend: number;
+  private readonly glitchBlend: number;
+  private lastOut: Vec2 | null = null;
+  private pendingJump: Vec2 | null = null;
+  private lastTimestampSec: number | null = null;
+
+  constructor(options: SaccadeAwareOptions = {}) {
+    this.euro = new OneEuroFilter2D({
+      minCutoff: options.minCutoff ?? 0.55,
+      beta: options.beta ?? 2.2,
+      dCutoff: options.dCutoff ?? 2.2,
+    });
+    this.saccadeThreshold = options.saccadeThreshold ?? 0.2;
+    this.microJitterRadius = options.microJitterRadius ?? 0.015;
+    this.microJitterDamping = options.microJitterDamping ?? 0.4;
+    this.snapBlend = options.snapBlend ?? 0.82;
+    this.glitchBlend = options.glitchBlend ?? 0.28;
+  }
+
+  filter(raw: Vec2, timestampSec: number): Vec2 {
+    if (!Number.isFinite(raw.x) || !Number.isFinite(raw.y)) {
+      return this.lastOut ? { ...this.lastOut } : { x: 0, y: 0 };
+    }
+    const ts = Number.isFinite(timestampSec) ? timestampSec : (this.lastTimestampSec ?? 0);
+    if (!this.lastOut) {
+      this.euro.reset(raw, ts);
+      this.lastOut = { x: raw.x, y: raw.y };
+      this.pendingJump = null;
+      this.lastTimestampSec = ts;
+      return { ...this.lastOut };
+    }
+
+    const dx = raw.x - this.lastOut.x;
+    const dy = raw.y - this.lastOut.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > this.saccadeThreshold) {
+      if (this.pendingJump) {
+        const pdx = this.pendingJump.x - this.lastOut.x;
+        const pdy = this.pendingJump.y - this.lastOut.y;
+        const agrees = dx * pdx + dy * pdy > 0;
+        if (agrees) {
+          // Confirmed 2-frame saccade — fast snap and reset filter state
+          const snapped: Vec2 = {
+            x: this.lastOut.x + dx * this.snapBlend,
+            y: this.lastOut.y + dy * this.snapBlend,
+          };
+          this.euro.reset(snapped, ts);
+          this.lastOut = snapped;
+          this.pendingJump = null;
+          this.lastTimestampSec = ts;
+          return { ...snapped };
+        }
+      }
+      // First large jump — guard against 1-frame landmark glitch
+      this.pendingJump = { x: raw.x, y: raw.y };
+      const eased: Vec2 = {
+        x: this.lastOut.x + dx * this.glitchBlend,
+        y: this.lastOut.y + dy * this.glitchBlend,
+      };
+      this.lastOut = eased;
+      this.lastTimestampSec = ts;
+      return { ...eased };
+    }
+
+    this.pendingJump = null;
+    const filtered = this.euro.filter(raw, ts);
+    const out: Vec2 =
+      dist < this.microJitterRadius
+        ? {
+            x: this.lastOut.x + (filtered.x - this.lastOut.x) * this.microJitterDamping,
+            y: this.lastOut.y + (filtered.y - this.lastOut.y) * this.microJitterDamping,
+          }
+        : filtered;
+    this.lastOut = { x: out.x, y: out.y };
+    this.lastTimestampSec = ts;
+    return { ...this.lastOut };
+  }
+
+  reset(initial?: Vec2, timestampSec?: number): void {
+    this.pendingJump = null;
+    if (initial && Number.isFinite(initial.x) && Number.isFinite(initial.y)) {
+      this.lastOut = { x: initial.x, y: initial.y };
+      this.lastTimestampSec = timestampSec !== undefined && Number.isFinite(timestampSec) ? timestampSec : null;
+      this.euro.reset(initial, timestampSec);
+    } else {
+      this.lastOut = null;
+      this.lastTimestampSec = null;
+      this.euro.reset();
+    }
+  }
+}

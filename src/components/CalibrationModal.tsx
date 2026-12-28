@@ -179,7 +179,7 @@ export function CalibrationModal() {
               {calibration.gazeCalibration
                 ? calibration.gazeCalibration.r2X !== undefined &&
                   calibration.gazeCalibration.r2Y !== undefined
-                  ? `Calibrated (${calibration.gazeCalibration.samplesCount} pts · H ${Math.round(Math.max(0, calibration.gazeCalibration.r2X) * 100)}% · V ${Math.round(Math.max(0, calibration.gazeCalibration.r2Y) * 100)}%)`
+                  ? `Calibrated (${calibration.gazeCalibration.samplesCount} pts · H ${Math.round(Math.max(0, calibration.gazeCalibration.r2X) * 100)}% · V ${Math.round(Math.max(0, calibration.gazeCalibration.r2Y) * 100)}%${calibration.gazeCalibration.multiFeature?.nonlinearMode && calibration.gazeCalibration.multiFeature.nonlinearMode !== 'none' ? ' · Curved' : ''})`
                   : `Calibrated (${calibration.gazeCalibration.samplesCount} pts · ${(calibration.gazeCalibration.residual * 100).toFixed(1)}% err)`
                 : 'Using uncalibrated default iris + blendshape estimate.'}
             </div>
@@ -253,7 +253,7 @@ export function CalibrationModal() {
             onClick={openGazeWizard}
           >
             <Crosshair size={13} />
-            9-Point Eye Calibration
+            13-Point Eye Calibration
           </button>
         </div>
       </div>

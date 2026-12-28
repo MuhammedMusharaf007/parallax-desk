@@ -80,7 +80,12 @@ export function TrackingWidget() {
             </span>
           </div>
           <div className="stat-row">
-            <span>Iris</span>
+            <span>
+              Iris
+              {snap.mode === 'camera' && snap.opticalIrisConfidence > 0.35 && (
+                <span style={{ color: 'var(--accent)', fontSize: 8.5, marginLeft: 4 }}>· OPT</span>
+              )}
+            </span>
             <span className="stat-val">
               {snap.irisGaze.x.toFixed(2)}, {snap.irisGaze.y.toFixed(2)}
             </span>
